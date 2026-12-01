@@ -215,13 +215,13 @@ extension StripeForms {
     private func euCollect(_ rows: [StripeEuFormViewController.Row], choices: [[String]] = [],
                            title: String) async throws -> [String: String] {
         let form = StripeEuFormViewController(rows: rows, choices: choices, title: title) { [weak self] in self?.onCancelWhileBusy?() }
-        return try await show(form) { try await form.values() }
+        return try await show(form) { try await form.answer() }
     }
 }
 
 /// The EU forms: text fields, country pickers, a fixed value, and choices between alternative identifier sets.
 @MainActor
-final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, StripeFormScreen {
+final class StripeEuFormViewController: StripeSheetViewController, UITextFieldDelegate {
     struct Row {
         enum Kind { case text, country(multiple: Bool), fixed(String) }
         let key: String
@@ -246,55 +246,17 @@ final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, S
     private var selections: [String: [String]] = [:]
     private var views: [String: [UIView]] = [:]
     private var segments: [UISegmentedControl] = []
-    private let errorLabel = UILabel()
-    private let button = UIButton(configuration: .filled())
-    private var continuation: CheckedContinuation<[String: String], Error>?
-    private var early: Result<[String: String], Error>?
-    private var answered = false
-    private var busy = false
     private var focused = false
-    private let onBusyCancel: () -> Void
 
     init(rows: [Row], choices: [[String]] = [], title: String, onBusyCancel: @escaping () -> Void) {
-        self.rows = rows; self.choices = choices; self.onBusyCancel = onBusyCancel
-        super.init(nibName: nil, bundle: nil); self.title = title
+        self.rows = rows; self.choices = choices
+        super.init(title: title, onBusyCancel: onBusyCancel)
     }
     required init?(coder: NSCoder) { nil }
 
-    /// The customer's answer, once, keyed by row. Installed right after presentation, before any input can arrive.
-    func values() async throws -> [String: String] {
-        if let early { return try early.get() }
-        return try await withCheckedThrowingContinuation { continuation = $0 }
-    }
+    override var controls: [UIControl] { inputs.values.map { $0 as UIControl } + pickers.values.map { $0 as UIControl } + segments }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        navigationItem.largeTitleDisplayMode = .always
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.cancel() })
-        let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.keyboardDismissMode = .interactive
-        let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = false
-        var configuration = button.configuration ?? .filled()
-        configuration.title = "Continue"; configuration.cornerStyle = .large
-        configuration.buttonSize = .large; configuration.imagePadding = 8
-        button.configuration = configuration
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.addAction(UIAction { [weak self] _ in self?.submit() }, for: .touchUpInside)
-        view.addSubview(scroll); scroll.addSubview(stack); view.addSubview(button)
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: button.topAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40),
-            button.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            button.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            button.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
-        ])
+    override func addRows() {
         for row in rows {
             if let choice = row.choice, choice.group == segments.count, choice.group < choices.count {
                 let control = UISegmentedControl(items: choices[choice.group])
@@ -323,8 +285,6 @@ final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, S
             stack.setCustomSpacing(16, after: rowViews.last!)
             views[row.key, default: []] += rowViews
         }
-        errorLabel.textColor = .systemRed; errorLabel.numberOfLines = 0; errorLabel.font = .preferredFont(forTextStyle: .footnote)
-        stack.addArrangedSubview(errorLabel)
         refreshChoices()
     }
 
@@ -340,25 +300,6 @@ final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, S
         guard let index = fields.firstIndex(where: { $0 === textField }) else { return true }
         if index + 1 < fields.count { fields[index + 1].becomeFirstResponder() } else { submit() }
         return true
-    }
-
-    func showBusy(_ message: String?) {
-        var configuration = button.configuration ?? .filled()
-        configuration.showsActivityIndicator = true
-        configuration.title = message ?? "Continue"
-        button.configuration = configuration
-        button.isUserInteractionEnabled = false
-        busy = true
-        inputs.values.forEach { $0.isEnabled = false }
-        pickers.values.forEach { $0.isEnabled = false }
-        segments.forEach { $0.isEnabled = false }
-        UIAccessibility.post(notification: .announcement, argument: message ?? "Working")
-    }
-
-    func abandon() { if !answered { finish(.failure(StripeNativeError.cancelled)) } }
-
-    private func cancel() {
-        if !answered { finish(.failure(StripeNativeError.cancelled)) } else if busy { onBusyCancel() }
     }
 
     private var textFields: [UITextField] {
@@ -414,8 +355,7 @@ final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, S
         pickers[key]?.configuration?.title = names.isEmpty ? "Choose" : names.joined(separator: ", ")
     }
 
-    private func submit() {
-        guard !answered else { return }
+    override func entries() -> [String: String]? {
         var values: [String: String] = [:]
         for row in rows where visible(row) {
             let raw: String
@@ -426,27 +366,17 @@ final class StripeEuFormViewController: UIViewController, UITextFieldDelegate, S
             }
             let value = row.normalize(raw)
             guard row.valid(value) else {
-                errorLabel.text = "Check this entry: \(row.label)."
-                inputs[row.key]?.becomeFirstResponder()
-                UIAccessibility.post(notification: .announcement, argument: errorLabel.text)
-                return
+                reject("Check this entry: \(row.label).", focus: inputs[row.key])
+                return nil
             }
             values[row.key] = value
         }
-        errorLabel.text = nil
-        view.endEditing(true)
-        showBusy(nil)
-        finish(.success(values))
+        return values
     }
 
-    private func finish(_ result: Result<[String: String], Error>) {
-        guard !answered else { return }
-        answered = true
+    override func clear() {
         inputs.values.forEach { $0.text = nil }
         selections = [:]
-        guard let continuation else { early = result; return }
-        self.continuation = nil
-        continuation.resume(with: result)
     }
 }
 
