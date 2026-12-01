@@ -13,6 +13,13 @@ enum StripeNativeError: Error {
 enum StripeOrderRegion: Equatable {
     case us
     case eu(country: String)
+
+    var country: String {
+        switch self {
+        case .us: return "US"
+        case let .eu(country): return country
+        }
+    }
 }
 
 /// Validated inputs for the native adapter. Descriptions never expose customer or SDK credentials.

@@ -185,12 +185,13 @@ final class StripeFlowController {
         try linked.validateCustomerAction(requiresDetails: false)
     }
 
-    /// A verified phone registers without a form; if Stripe refuses it, the customer enters one instead.
+    /// A verified phone registers without a form (outside the US only with the name Stripe requires there);
+    /// if Stripe refuses it, the customer enters one instead.
     private func register(email: String) async throws {
-        if case let .eu(country) = order.region { return try await registerEu(email: email, country: country) }
-        if let phone = prefill?.phone {
+        let country = order.region.country, requiresName = order.region != .us
+        if let phone = prefill?.phone, !requiresName || prefill?.fullName != nil {
             do {
-                try await sdk { try await $0.register(email: email, name: self.prefill?.fullName, phone: phone, country: "US") }
+                try await sdk { try await $0.register(email: email, name: self.prefill?.fullName, phone: phone, country: country) }
                 return
             } catch StripeNativeError.cancelled {
                 throw StripeNativeError.cancelled
@@ -198,23 +199,7 @@ final class StripeFlowController {
                 try check()
             }
         }
-        let registration = try await forms.registration()
-        try await sdk { try await $0.register(email: email, name: registration.name, phone: registration.phone, country: "US") }
-    }
-
-    /// Outside the US Stripe requires the customer's name, so a prefilled phone registers without a form only with one.
-    private func registerEu(email: String, country: String) async throws {
-        if let phone = prefill?.phone, let name = prefill?.fullName {
-            do {
-                try await sdk { try await $0.register(email: email, name: name, phone: phone, country: country) }
-                return
-            } catch StripeNativeError.cancelled {
-                throw StripeNativeError.cancelled
-            } catch {
-                try check()
-            }
-        }
-        let registration = try await forms.euRegistration()
+        let registration = requiresName ? try await forms.euRegistration() : try await forms.registration()
         try await sdk { try await $0.register(email: email, name: registration.name, phone: registration.phone, country: country) }
     }
 
