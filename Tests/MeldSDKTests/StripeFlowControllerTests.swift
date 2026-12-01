@@ -1634,6 +1634,68 @@ final class StripeFlowControllerTests: XCTestCase {
         await h.flow.close()
     }
 
+    func testAnEuSessionCreateStripeIsStillReviewingEndsPendingWithoutAPayment() async throws {
+        let h = try FlowHarness(eu: true)
+        h.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.read("PENDING", "RETRY")]
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .verificationPending)
+        XCTAssertFalse(h.flow.mayHaveFinancialAttempt)
+        let events = StripePaymentSession.events(for: outcome, mayHaveFinancialAttempt: h.flow.mayHaveFinancialAttempt, orderId: "o")
+        guard case let .error(error)? = events.first, events.count == 1 else { return XCTFail("expected one error event") }
+        XCTAssertEqual(error.code, MeldErrorCode.verificationPending)
+        await h.flow.close()
+    }
+
+    func testAnEuCheckoutStripeIsStillReviewingReverifiesThenPaysTheSameSession() async throws {
+        let h = try FlowHarness(eu: true)
+        h.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.payment(),
+            FlowHarness.payment("PENDING", next: "RETRY", secret: false), FlowHarness.customer("PENDING", next: "RETRY"),
+            FlowHarness.customer(), FlowHarness.payment(), FlowHarness.payment(), FlowHarness.read("SUBMITTED", "WAIT_FOR_PAYMENT")]
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.driver.calls.filter { $0 == "checkout" }.count, 2)
+        XCTAssertEqual(h.driver.calls.filter { $0 == "createPaymentToken" }.count, 1)
+        XCTAssertEqual(h.client.calls.filter { $0.operation == "CREATE_PAYMENT_SESSION" }.count, 1)
+        await h.flow.close()
+    }
+
+    func testAnEuCheckoutRefusalEndsWithItsOwnOutcomeAndNeverClaimsNoPayment() async throws {
+        let region = try FlowHarness(eu: true)
+        region.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.payment(),
+            FlowHarness.payment("FAILED", next: "REGION_NOT_SUPPORTED", secret: false)]
+        do { _ = try await region.flow.run(); XCTFail("Expected an unavailable method") } catch {
+            XCTAssertTrue(error is PaymentMethodUnavailable)
+            XCTAssertTrue(region.flow.mayHaveFinancialAttempt, "a 3DS checkout calls back again after Stripe tried the card")
+            XCTAssertEqual(StripePaymentSession.failure(error, mayHaveFinancialAttempt: region.flow.mayHaveFinancialAttempt, orderId: "o").code,
+                           MeldErrorCode.paymentOutcomeUnknown)
+        }
+        XCTAssertFalse(region.client.calls.contains { $0.operation == "REFRESH_QUOTE" })
+        await region.flow.close()
+
+        let rejected = try FlowHarness(eu: true)
+        rejected.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.payment(),
+            FlowHarness.payment("REJECTED", next: "NONE", secret: false)]
+        let outcome = try await rejected.flow.run()
+        XCTAssertEqual(outcome, .kycRejected([]))
+        XCTAssertEqual(rejected.forms.rejectionMessages, [StripeFlowController.rejectionMessageAfterPayment])
+        XCTAssertTrue(rejected.flow.mayHaveFinancialAttempt)
+        await rejected.flow.close()
+    }
+
+    func testAUsOrderStillFailsClosedOnAPendingSessionAnswer() async throws {
+        let create = try FlowHarness()
+        create.client.responses = FlowHarness.bootstrap + [FlowHarness.customer(), FlowHarness.read("PENDING", "RETRY")]
+        do { _ = try await create.flow.run(); XCTFail("Expected invalidResponse") } catch StripeNativeError.invalidResponse { }
+        await create.flow.close()
+
+        let checkout = try FlowHarness()
+        checkout.client.responses = FlowHarness.bootstrap + [FlowHarness.customer(), FlowHarness.payment(),
+            FlowHarness.payment("PENDING", next: "RETRY", secret: false)]
+        do { _ = try await checkout.flow.run(); XCTFail("Expected invalidResponse") } catch StripeNativeError.invalidResponse { }
+        XCTAssertEqual(checkout.client.calls.filter { $0.operation == "READ_CUSTOMER_STATUS" }.count, 1)
+        await checkout.flow.close()
+    }
+
     func testAnEuOrderReadsItsLimitsOnceAndNeverStepsUpFromThem() async throws {
         let answers: [Result<[String: Any], Error>] = [FlowHarness.limits("SDK_COLLECT_IDENTIFIERS"), FlowHarness.limits("SDK_COLLECT_KYC"),
                                                        .failure(PaymentActionError.invalidResponse)]
