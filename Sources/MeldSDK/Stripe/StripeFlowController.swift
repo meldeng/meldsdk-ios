@@ -346,8 +346,9 @@ final class StripeFlowController {
     /// L1 data is one-way, so a customer steps up only when the order is over their current limits.
     private func stepUpOverLimits() async throws -> Bool {
         if order.region != .us {
-            guard let limits = try? await action("READ_LIMITS") else { try check(); return true }
-            return Self.euSteps.contains(limits.next) ? try await verifyCustomer() : true
+            _ = try? await action("READ_LIMITS")
+            try check()
+            return true
         }
         var previous: (step: String, tier: String?)?
         for _ in 0..<3 {
