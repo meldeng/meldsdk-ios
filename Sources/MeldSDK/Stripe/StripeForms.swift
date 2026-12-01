@@ -59,11 +59,19 @@ enum StripeFormField: String, CaseIterable {
     }
 }
 
+/// A sheet screen that StripeForms presents, one at a time.
+@MainActor
+protocol StripeFormScreen: UIViewController {
+    func showBusy(_ message: String?)
+    /// Teardown: ends a pending answer without asking the session to cancel.
+    func abandon()
+}
+
 @MainActor
 final class StripeForms: StripeFlowPresenting {
     private let root: () -> UIViewController?
     private var active = true
-    private var form: StripeFormViewController?
+    private var form: StripeFormScreen?
     private var navigation: UINavigationController?
     /// The rejection alert's caller, resumed on OK, on a failed presentation, or on teardown.
     private var rejection: CheckedContinuation<Void, Never>?
@@ -155,10 +163,14 @@ final class StripeForms: StripeFlowPresenting {
         await withCheckedContinuation { done in navigation.dismiss(animated: true) { done.resume() } }
     }
 
-    /// A submitted form stays up, busy, until the next form replaces it or a provider screen takes over.
     private func collect(_ fields: [StripeFormField], title: String) async throws -> [StripeFormField: String] {
-        guard active, !Task.isCancelled else { throw StripeNativeError.unavailable }
         let form = StripeFormViewController(fields: fields, title: title) { [weak self] in self?.onCancelWhileBusy?() }
+        return try await show(form) { try await form.values() }
+    }
+
+    /// A submitted form stays up, busy, until the next form replaces it or a provider screen takes over.
+    func show<Answer>(_ form: StripeFormScreen, answer: () async throws -> Answer) async throws -> Answer {
+        guard active, !Task.isCancelled else { throw StripeNativeError.unavailable }
         self.form = form
         if let navigation {
             navigation.setViewControllers([form], animated: true)
@@ -166,7 +178,7 @@ final class StripeForms: StripeFlowPresenting {
             try await present(form)
         }
         do {
-            return try await form.values()
+            return try await answer()
         } catch {
             if self.form === form { await dismissSheet() }
             throw active ? error : StripeNativeError.cancelled
@@ -174,7 +186,7 @@ final class StripeForms: StripeFlowPresenting {
     }
 
     /// Waits out a sheet that is still animating away; UIKit silently refuses to present over one.
-    private func present(_ form: StripeFormViewController) async throws {
+    private func present(_ form: StripeFormScreen) async throws {
         let navigation = UINavigationController(rootViewController: form)
         navigation.navigationBar.prefersLargeTitles = true
         navigation.modalPresentationStyle = .pageSheet
@@ -201,7 +213,7 @@ final class StripeForms: StripeFlowPresenting {
 }
 
 @MainActor
-private final class StripeFormViewController: UIViewController, UITextFieldDelegate {
+private final class StripeFormViewController: UIViewController, UITextFieldDelegate, StripeFormScreen {
     private let fields: [StripeFormField]
     private var inputs: [StripeFormField: UITextField] = [:]
     private let errorLabel = UILabel()
