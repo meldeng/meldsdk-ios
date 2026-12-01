@@ -559,9 +559,7 @@ with Link, so the SDK uses it instead of asking. A verified `phone` registers a 
 without a form, and `identity` (name, date of birth, US address, and the SSN when the customer's KYC holds
 a US one) fills Stripe's KYC requests, each value sent at most once, leaving only the fields it does not
 cover. If Stripe rejects that submission
-the full form is shown. Without `prefill` the SDK asks for everything, as before. On an EU order (below),
-`identity` also carries `nationalities`, `birthCity` and `birthCountry`, its `address` must be in the
-order's country, and the SSN is never read.
+the full form is shown. Without `prefill` the SDK asks for everything, as before.
 
 Stripe's KYC confirm screen is skipped for customers verified only at L0; a server that reports no tier
 keeps the confirm screen. Before payment the SDK checks
@@ -569,32 +567,21 @@ the customer's limits and, when the order is over them, asks an L0 customer for 
 (each prefilled when available, otherwise typed) or runs Stripe's document check for an L1
 customer. Limits that cannot be read never block the purchase.
 
-#### EU residents (from 0.13.0)
+#### Presentation version 2 (from 0.13.0)
 
-A card order for a resident of an EU country declares the `STRIPE_CRYPTO_ONRAMP` presentation at
-**version 2**, in `EUR`, with the customer's country as `countryCode`. From 0.13.0 the SDK reports that
-presentation as supported for `CREDIT_DEBIT_CARD` (Apple Pay stays at version 1, US only), so ask
-`presentationCapabilities` or `presentationReadiness` before you offer the row: earlier releases answer
-unsupported. The same `Meld.mount` call runs Stripe's EU flow, in the order the server reports:
+From 0.13.0 the SDK also handles version 2 of the `STRIPE_CRYPTO_ONRAMP` presentation for
+`CREDIT_DEBIT_CARD`; earlier releases answer unsupported, so ask `presentationCapabilities` or
+`presentationReadiness` before you offer such a row. A version 2 order runs with the same
+`Meld.mount` call, and the server can ask it for more than a version 1 order:
 
-1. Link registration in the customer's country. Stripe requires the full name outside the US, so the
-   SDK registers without a form only when the prefill has both the phone and the name. A typed phone
-   must start with its `+` country code.
-2. Basic KYC: name, date of birth, nationalities, city and country of birth, and the address in the
-   order's country (Ireland also needs the county). The SDK never asks for an SSN or an ID number here.
-3. The national identifiers Stripe asks for (for example a codice fiscale), with Stripe's alternatives
-   (a Maltese passport instead of the ID card). Identifiers Stripe refuses are asked again, at most five
-   times in all.
-4. Stripe's own tax attestation sheet.
-5. Stripe's document and selfie check, which every EU customer needs. Stripe reviews it asynchronously,
-   so a first purchase often ends with `VERIFICATION_PENDING` and the customer retries later.
+- `nextStep` `SDK_COLLECT_IDENTIFIERS`: the SDK asks for the identification numbers Stripe still
+  needs, and submits them to Stripe.
+- `nextStep` `SDK_ACCEPT_ATTESTATION`: the SDK presents Stripe's attestation sheet.
+- `missingFields` `NATIONALITIES`, `BIRTH_CITY` and `BIRTH_COUNTRY`, which the SDK's form collects.
+- `sdk.prefill.identity` keys `nationalities`, `birthCity` and `birthCountry`, used like the other
+  prefill values.
 
-The card is collected only after Stripe verifies the customer, and the KYC confirm screen is not shown.
-EU outcomes use the existing error codes: a customer Stripe cannot serve in their region reports
-`PAYMENT_METHOD_UNAVAILABLE`; identifiers that cannot be completed report `VERIFICATION_PENDING` with
-`detail` `create:VERIFICATION_REQUIRED`; cancelling the attestation reports `onCancel`; a rejected
-document check reports `PAYMENT_REJECTED` with `detail` `kyc:REJECTED[:codes]`. EU orders are card only
-and below 1,000 EUR; the server enforces both.
+These steps use the existing error codes.
 
 ### Provider-hosted Apple Pay
 
@@ -735,10 +722,6 @@ SDK waits at most 90 s for a Stripe call pending at unmount, then logs out anywa
 Stripe mount reports `PRESENTATION_FAILED`.
 Synthetic simulator tests do not establish device/provider payment acceptance; enrolled Stripe
 account, trusted app, Apple Pay entitlements and device checks remain required before rollout.
-
-EU orders use the same 26.11.0 API: `attachKYCInfo` with the EU fields, `retrieveMissingIdentifiers`,
-`submitIdentifiers`, `presentUserAttestation` and `verifyIdentity`. Their tests drive the flow from
-synthetic responses; EU acceptance still needs an EU-enabled Stripe account and a device run.
 
 Both package managers accept Stripe **26.11.x**, patch releases only (`~> 26.11.0` in CocoaPods,
 `.upToNextMinor(from: "26.11.0")` in SwiftPM), because the onramp alpha API changes between minor
