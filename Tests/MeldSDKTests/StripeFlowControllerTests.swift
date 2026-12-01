@@ -1392,6 +1392,15 @@ final class StripeFlowControllerTests: XCTestCase {
             XCTAssertNil(root.presentedViewController)
         }
     }
+
+    func testAUsOrderFailsClosedOnAnEuStepFromLinkCompletion() async throws {
+        let h = try FlowHarness()
+        h.client.responses = Array(FlowHarness.bootstrap.prefix(2)) + [FlowHarness.read("PENDING", "SDK_COLLECT_IDENTIFIERS")]
+        do { _ = try await h.flow.run(); XCTFail("Expected invalidResponse") } catch StripeNativeError.invalidResponse { }
+        XCTAssertEqual(h.client.calls.map(\.operation), ["READ_SUBMISSION", "PREPARE_CUSTOMER_AUTHORIZATION", "COMPLETE_CUSTOMER_LINK"])
+        XCTAssertEqual(h.driver.calls, ["hasAccount", "authorize"])
+        await h.flow.close()
+    }
 }
 
 @MainActor

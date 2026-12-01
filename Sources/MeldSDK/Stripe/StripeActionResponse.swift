@@ -19,14 +19,17 @@ struct StripeActionResponse: CustomStringConvertible {
     let rejectionErrors: [String]
     let prefill: StripePrefill?
     private let hasCustomer: Bool
+    private let region: StripeOrderRegion
     var description: String { "StripeActionResponse[REDACTED]" }
 
-    init(_ value: [String: Any]) throws {
+    /// Only an EU order's responses may carry the EU steps and fields; the envelope is version 1 for every order.
+    init(_ value: [String: Any], region: StripeOrderRegion = .us) throws {
+        let eu = region != .us
         guard PaymentActionJSON.integer(value["version"]) == 1,
               let status = value["status"] as? String, Self.statuses.contains(status),
-              let next = value["nextStep"] as? String, Self.steps.contains(next)
+              let next = value["nextStep"] as? String, Self.steps.contains(next) || (eu && Self.euSteps.contains(next))
         else { throw StripeNativeError.invalidResponse }
-        self.status = status; self.next = next
+        self.status = status; self.next = next; self.region = region
         if let raw = value["sdk"] {
             guard let sdk = raw as? [String: Any] else { throw StripeNativeError.invalidResponse }
             if let raw = sdk["authenticationState"] {
@@ -55,7 +58,8 @@ struct StripeActionResponse: CustomStringConvertible {
         } else { session = nil; secret = nil; expiresAt = nil; authentication = nil; intent = nil; prefill = nil }
         if let raw = value["customer"] {
             guard let customer = raw as? [String: Any], let fields = customer["missingFields"] as? [String],
-                  fields.allSatisfy(Self.fields.contains), Set(fields).count == fields.count
+                  fields.allSatisfy({ Self.fields.contains($0) || (eu && Self.euFields.contains($0)) }),
+                  Set(fields).count == fields.count
             else { throw StripeNativeError.invalidResponse }
             missingFields = fields
             highestVerifiedTier = customer["highestVerifiedTier"] as? String
@@ -81,6 +85,8 @@ struct StripeActionResponse: CustomStringConvertible {
              ("NOT_STARTED", "SDK_COLLECT_KYC"), ("REJECTED", "SDK_COLLECT_KYC"),
              ("NOT_STARTED", "SDK_VERIFY_IDENTITY"), ("REJECTED", "SDK_VERIFY_IDENTITY"),
              ("PENDING", "RETRY"), ("NOT_AVAILABLE", "REGION_NOT_SUPPORTED"): return
+        case ("PENDING", "SDK_COLLECT_IDENTIFIERS") where region != .us, ("PENDING", "SDK_ACCEPT_ATTESTATION") where region != .us,
+             ("REJECTED", "NONE") where region != .us: return
         default: throw StripeNativeError.invalidResponse
         }
     }
@@ -170,4 +176,6 @@ struct StripeActionResponse: CustomStringConvertible {
         "WAIT_FOR_PAYMENT", "WAIT_FOR_PROVIDER", "UNKNOWN"]
     private static let fields: Set<String> = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ID_NUMBER", "ADDRESS_LINE_1",
         "ADDRESS_CITY", "ADDRESS_STATE", "ADDRESS_POSTAL_CODE", "ADDRESS_COUNTRY", "ID_DOCUMENT", "SELFIE"]
+    private static let euSteps: Set<String> = ["SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"]
+    private static let euFields: Set<String> = ["NATIONALITIES", "BIRTH_CITY", "BIRTH_COUNTRY"]
 }
