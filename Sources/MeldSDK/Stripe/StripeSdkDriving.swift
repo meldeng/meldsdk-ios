@@ -48,6 +48,27 @@ struct StripeEuAddressInput: CustomStringConvertible {
     var description: String { "StripeEuAddressInput[REDACTED]" }
 }
 
+/// Identifier types that can replace a missing set, such as a Maltese passport for the national ID card.
+struct StripeIdentifierAlternative: Equatable {
+    let original: [String]
+    let alternative: [String]
+}
+
+/// Stripe's EU identifier requirements, or what is left after a submission. Types are Stripe's raw values.
+struct StripeIdentifierRequirements: Equatable, CustomStringConvertible {
+    let completed: Bool
+    let identifiers: [String]
+    let alternatives: [StripeIdentifierAlternative]
+    let invalidIdentifiers: [String]
+    var description: String { "StripeIdentifierRequirements[REDACTED]" }
+}
+
+/// Identifier values by Stripe type. Transient, like the identity input.
+struct StripeIdentifierSubmission: CustomStringConvertible {
+    let values: [String: String]
+    var description: String { "StripeIdentifierSubmission[REDACTED]" }
+}
+
 enum StripeKycConfirmation { case confirmed, updateAddress }
 
 /// Provider SDK operations only. Meld HTTP, forms, attempt storage and event policy stay outside.
@@ -58,6 +79,10 @@ protocol StripeSdkDriving: AnyObject {
     func authorize(intent: String, from presenter: UIViewController) async throws -> String
     func authenticate(secret: String) async throws
     func attachIdentity(_ input: StripeIdentityInput) async throws
+    func attachEuIdentity(_ input: StripeEuIdentityInput) async throws
+    func missingIdentifiers() async throws -> StripeIdentifierRequirements
+    func submitIdentifiers(_ submission: StripeIdentifierSubmission) async throws -> StripeIdentifierRequirements
+    func attestUser(from presenter: UIViewController) async throws
     func verifyIdentity(from presenter: UIViewController) async throws
     func confirmIdentity(address: StripeAddressInput?, from presenter: UIViewController) async throws -> StripeKycConfirmation
     func registerWallet(address: String, network: String) async throws
