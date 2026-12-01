@@ -184,6 +184,44 @@ final class StripeActionResponseTests: XCTestCase {
                                                       "customer": ["missingFields": ["UNKNOWN_IDENTITY_FIELD"]]]))
     }
 
+    func testOnlyAnEuOrderAcceptsTheEuStepsAndFields() throws {
+        let eu = StripeOrderRegion.eu(country: "DE")
+        for next in ["SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"] {
+            let json: [String: Any] = ["version": 1, "status": "PENDING", "nextStep": next, "customer": ["missingFields": []]]
+            XCTAssertThrowsError(try StripeActionResponse(json))
+            XCTAssertThrowsError(try StripeActionResponse(json, region: .us))
+            XCTAssertNoThrow(try StripeActionResponse(json, region: eu).validateCustomerAction(requiresDetails: true))
+            XCTAssertThrowsError(try StripeActionResponse(json.merging(["status": "VERIFIED"]) { $1 }, region: eu)
+                .validateCustomerAction(requiresDetails: false))
+        }
+        for field in ["NATIONALITIES", "BIRTH_CITY", "BIRTH_COUNTRY"] {
+            let json: [String: Any] = ["version": 1, "status": "NOT_STARTED", "nextStep": "SDK_COLLECT_KYC",
+                                       "customer": ["missingFields": ["FIRST_NAME", field]]]
+            XCTAssertThrowsError(try StripeActionResponse(json))
+            XCTAssertEqual(try StripeActionResponse(json, region: eu).missingFields, ["FIRST_NAME", field])
+        }
+        let rejected: [String: Any] = ["version": 1, "status": "REJECTED", "nextStep": "NONE", "customer": ["missingFields": [], "tiers": [
+            ["tier": "L2", "status": "REJECTED", "errors": ["MAX_VERIFICATION_ATTEMPTS_REACHED"]]]]]
+        XCTAssertThrowsError(try StripeActionResponse(rejected).validateCustomerAction(requiresDetails: true))
+        let final = try StripeActionResponse(rejected, region: eu)
+        XCTAssertNoThrow(try final.validateCustomerAction(requiresDetails: true))
+        XCTAssertEqual(final.rejectionErrors, ["MAX_VERIFICATION_ATTEMPTS_REACHED"])
+        XCTAssertThrowsError(try StripeActionResponse(["version": 1, "status": "PENDING", "nextStep": "SDK_SUBMIT_IDENTIFIERS"], region: eu))
+        XCTAssertThrowsError(try StripeActionResponse(["version": 1, "status": "NOT_STARTED", "nextStep": "SDK_COLLECT_KYC",
+                                                      "customer": ["missingFields": ["NATIONALITY"]]], region: eu))
+    }
+
+    func testTheEnvelopeIsVersionOneForEveryRegion() throws {
+        for region in [StripeOrderRegion.us, .eu(country: "DE")] {
+            XCTAssertNoThrow(try StripeActionResponse(["version": 1, "status": "VERIFIED", "nextStep": "NONE"], region: region))
+            for version: Any in [2, 0, "1", true] {
+                XCTAssertThrowsError(try StripeActionResponse(["version": version, "status": "VERIFIED", "nextStep": "NONE"], region: region))
+                XCTAssertThrowsError(try StripeActionResponse(["version": version, "status": "PENDING", "nextStep": "SDK_COLLECT_IDENTIFIERS"],
+                                                              region: region))
+            }
+        }
+    }
+
     private func decode(_ status: String, _ next: String, sdk: [String: Any]? = nil) throws -> StripeActionResponse {
         var value: [String: Any] = ["version": 1, "status": status, "nextStep": next]
         if let sdk { value["sdk"] = sdk }

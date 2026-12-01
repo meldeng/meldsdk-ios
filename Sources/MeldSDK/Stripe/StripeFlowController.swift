@@ -473,7 +473,7 @@ final class StripeFlowController {
                     client.send(operation, fields: fields, key: key) { continuation.resume(with: $0) }
                 }
                 try check()
-                return try StripeActionResponse(json)
+                return try StripeActionResponse(json, region: order.region)
             } catch PaymentActionError.transport where attempt == 0 { retried = true; continue }
         }
         throw PaymentActionError.transport
