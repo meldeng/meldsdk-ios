@@ -24,6 +24,19 @@ struct StripeAddressInput: CustomStringConvertible {
     var description: String { "StripeAddressInput[REDACTED]" }
 }
 
+/// What an address input hands to Stripe; only an EU address may leave out its state or county.
+protocol StripeAddressFields {
+    var line1: String { get }
+    var line2: String? { get }
+    var city: String { get }
+    var subdivision: String? { get }
+    var postalCode: String { get }
+    var country: String { get }
+}
+
+extension StripeAddressInput: StripeAddressFields { var subdivision: String? { state } }
+extension StripeEuAddressInput: StripeAddressFields { var subdivision: String? { state } }
+
 /// Transient EU identity input. It has no ID number: Stripe collects EU national identifiers separately.
 struct StripeEuIdentityInput: CustomStringConvertible {
     var firstName: String?

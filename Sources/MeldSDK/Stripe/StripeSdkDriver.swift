@@ -42,22 +42,16 @@ final class StripeSdkDriver: StripeSdkDriving {
     }
 
     func attachIdentity(_ input: StripeIdentityInput) async throws {
-        let birthday: KycInfo.DateOfBirth?
-        if let day = input.birthDay, let month = input.birthMonth, let year = input.birthYear {
-            birthday = .init(day: day, month: month, year: year)
-        } else { birthday = nil }
         try await coordinator.attachKYCInfo(info: .init(
             firstName: input.firstName, lastName: input.lastName, idNumber: input.idNumber,
-            address: input.address.map(Self.address), dateOfBirth: birthday))
+            address: input.address.map { Self.address($0) },
+            dateOfBirth: Self.birthday(day: input.birthDay, month: input.birthMonth, year: input.birthYear)))
     }
 
     func attachEuIdentity(_ input: StripeEuIdentityInput) async throws {
-        let birthday: KycInfo.DateOfBirth?
-        if let day = input.birthDay, let month = input.birthMonth, let year = input.birthYear {
-            birthday = .init(day: day, month: month, year: year)
-        } else { birthday = nil }
         let info = KycInfo(firstName: input.firstName, lastName: input.lastName, idNumber: nil,
-                           address: input.address.map(Self.address), dateOfBirth: birthday,
+                           address: input.address.map { Self.address($0) },
+                           dateOfBirth: Self.birthday(day: input.birthDay, month: input.birthMonth, year: input.birthYear),
                            birthCountry: input.birthCountry, birthCity: input.birthCity, nationalities: input.nationalities)
         try await coded { try await coordinator.attachKYCInfo(info: info) }
     }
@@ -97,7 +91,7 @@ final class StripeSdkDriver: StripeSdkDriving {
     }
 
     func confirmIdentity(address: StripeAddressInput?, from presenter: UIViewController) async throws -> StripeKycConfirmation {
-        switch try await coordinator.verifyKYCInfo(updatedAddress: address.map(Self.address), from: presenter) {
+        switch try await coordinator.verifyKYCInfo(updatedAddress: address.map { Self.address($0) }, from: presenter) {
         case .confirmed: return .confirmed
         case .updateAddress: return .updateAddress
         case .canceled: throw StripeNativeError.cancelled
@@ -138,14 +132,14 @@ final class StripeSdkDriver: StripeSdkDriving {
 
     func logOut() async throws { try await coordinator.logOut() }
 
-    private static func address(_ value: StripeAddressInput) -> Address {
+    private static func address<Input: StripeAddressFields>(_ value: Input) -> Address {
         Address(city: value.city, country: value.country, line1: value.line1, line2: value.line2,
-                postalCode: value.postalCode, state: value.state)
+                postalCode: value.postalCode, state: value.subdivision)
     }
 
-    private static func address(_ value: StripeEuAddressInput) -> Address {
-        Address(city: value.city, country: value.country, line1: value.line1, line2: value.line2,
-                postalCode: value.postalCode, state: value.state)
+    private static func birthday(day: Int?, month: Int?, year: Int?) -> KycInfo.DateOfBirth? {
+        guard let day, let month, let year else { return nil }
+        return KycInfo.DateOfBirth(day: day, month: month, year: year)
     }
 
     private static func alternative(_ group: ComplianceIdentifierAlternativeGroup) -> StripeIdentifierAlternative {
