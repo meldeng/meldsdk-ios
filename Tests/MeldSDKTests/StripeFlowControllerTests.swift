@@ -1634,6 +1634,23 @@ final class StripeFlowControllerTests: XCTestCase {
         await h.flow.close()
     }
 
+    func testAnEuOrderReadsItsLimitsOnceAndNeverStepsUpFromThem() async throws {
+        let answers: [Result<[String: Any], Error>] = [FlowHarness.limits("SDK_COLLECT_IDENTIFIERS"), FlowHarness.limits("SDK_COLLECT_KYC"),
+                                                       .failure(PaymentActionError.invalidResponse)]
+        for (index, limits) in answers.enumerated() {
+            let h = try FlowHarness(eu: true)
+            h.client.limits = [limits]
+            h.client.responses = FlowHarness.eu() + FlowHarness.paid
+            let outcome = try await h.flow.run()
+            XCTAssertEqual(outcome, .submitted, "\(index)")
+            XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_LIMITS" }.count, 1, "\(index)")
+            XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_CUSTOMER_STATUS" }.count, 1, "\(index)")
+            XCTAssertTrue(h.forms.calls.isEmpty, "\(index)")
+            XCTAssertFalse(h.driver.calls.contains("missingIdentifiers"), "\(index)")
+            await h.flow.close()
+        }
+    }
+
     func testAUsOrderFailsClosedOnAnEuStepFromLinkCompletion() async throws {
         let h = try FlowHarness()
         h.client.responses = Array(FlowHarness.bootstrap.prefix(2)) + [FlowHarness.read("PENDING", "SDK_COLLECT_IDENTIFIERS")]
