@@ -405,14 +405,18 @@ final class StripeFlowController {
                 identityRetried = true
                 try await verifyEuIdentity()
             case ("REJECTED", "SDK_VERIFY_IDENTITY"), ("REJECTED", "NONE"):
-                let message = mayHaveFinancialAttempt ? Self.rejectionMessageAfterPayment : Self.rejectionMessage
-                await forms.showRejection(title: Self.rejectionTitle, message: message)
+                await showEuRejection()
                 throw StripeKycRejected(errors: result.rejectionErrors)
             default: throw StripeNativeError.invalidResponse
             }
             reads += 1
         }
         return false
+    }
+
+    private func showEuRejection() async {
+        await forms.showRejection(title: Self.rejectionTitle,
+                                  message: mayHaveFinancialAttempt ? Self.rejectionMessageAfterPayment : Self.rejectionMessage)
     }
 
     /// Prefilled EU values are submitted at most once; the form asks for whatever they do not cover.
@@ -514,10 +518,21 @@ final class StripeFlowController {
             throw PaymentMethodUnavailable(reason: Self.regionUnavailable)
         case ("REJECTED", "NONE"):
             refusedBeforePayment = true; financialStarted = false
-            await forms.showRejection(title: Self.rejectionTitle, message: Self.rejectionMessage)
+            await showEuRejection()
             return .kycRejected(result.rejectionErrors)
+        case ("PENDING", "RETRY"):
+            refusedBeforePayment = true; financialStarted = false
+            return .verificationPending
         default:
             return nil
+        }
+    }
+
+    /// Payment's EU answers for a session that Stripe refused, or for a customer it is still reviewing.
+    private static func euSessionEnd(_ result: StripeActionResponse) -> Bool {
+        switch (result.status, result.next) {
+        case ("FAILED", "REGION_NOT_SUPPORTED"), ("REJECTED", "NONE"), ("PENDING", "RETRY"): return true
+        default: return false
         }
     }
 
@@ -580,7 +595,8 @@ final class StripeFlowController {
                         }
                         guard response.session == requested else { throw StripeNativeError.invalidResponse }
                         if ["SDK_COLLECT_KYC", "SDK_VERIFY_IDENTITY", "SDK_REGISTER_WALLET", "REFRESH_QUOTE",
-                            "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"].contains(response.next) {
+                            "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"].contains(response.next)
+                            || (self.order.region != .us && Self.euSessionEnd(response)) {
                             followUp = response
                             throw StripeNativeError.actionRequired
                         }
@@ -603,6 +619,13 @@ final class StripeFlowController {
             case ("REJECTED", let next) where order.region != .us && Self.euSteps.contains(next):
                 try await runEuStep(next)
                 guard try await verifyCustomer() else { return .verificationPending }
+            case ("PENDING", "RETRY") where order.region != .us:
+                guard try await verifyCustomer() else { return .verificationPending }
+            case ("FAILED", "REGION_NOT_SUPPORTED") where order.region != .us:
+                throw PaymentMethodUnavailable(reason: Self.regionUnavailable)
+            case ("REJECTED", "NONE") where order.region != .us:
+                await showEuRejection()
+                return .kycRejected(result.rejectionErrors)
             case ("REJECTED", "SDK_COLLECT_KYC"), ("REJECTED", "SDK_VERIFY_IDENTITY"):
                 if result.next == "SDK_VERIFY_IDENTITY" {
                     let presenter = try await forms.handOff()
