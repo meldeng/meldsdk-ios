@@ -211,6 +211,50 @@ final class StripeActionResponseTests: XCTestCase {
                                                       "customer": ["missingFields": ["NATIONALITY"]]], region: eu))
     }
 
+    func testAnEuOrderReadsTheEuPrefillAndNeverAnSsn() throws {
+        let eu = StripeOrderRegion.eu(country: "DE")
+        let address: [String: Any] = ["line1": "Unter den Linden 1", "city": "Berlin", "postalCode": "10117", "country": "DE"]
+        let raw: [String: Any] = ["email": "buyer@example.test", "phone": "+4915112345678", "fullName": "Ada Lovelace",
+                                  "identity": ["firstName": "Ada", "lastName": "Lovelace", "dateOfBirth": "1990-03-15", "ssn": "601230102",
+                                               "address": address, "nationalities": ["DE", "IT"], "birthCity": "Berlin", "birthCountry": "DE"]]
+        let read = try StripeActionResponse(["version": 1, "status": "NOT_STARTED", "nextStep": "NONE",
+                                             "sdk": ["authenticationState": "BOOTSTRAP", "prefill": raw]], region: eu)
+        let prefill = try XCTUnwrap(read.prefill)
+        XCTAssertNil(prefill.identity)
+        XCTAssertEqual(prefill.phone, "+4915112345678")
+        let identity = try XCTUnwrap(prefill.euIdentity)
+        XCTAssertEqual(identity.firstName, "Ada"); XCTAssertEqual(identity.birthYear, 1990)
+        XCTAssertEqual(identity.nationalities, ["DE", "IT"])
+        XCTAssertEqual(identity.birthCity, "Berlin"); XCTAssertEqual(identity.birthCountry, "DE")
+        XCTAssertEqual(identity.address?.country, "DE"); XCTAssertEqual(identity.address?.postalCode, "10117")
+        XCTAssertNil(identity.address?.state)
+        XCTAssertFalse(String(describing: identity).contains("Ada"))
+        XCTAssertFalse(String(describing: try XCTUnwrap(identity.address)).contains("Berlin"))
+
+        let us = try XCTUnwrap(StripePrefill(raw))
+        XCTAssertNil(us.euIdentity)
+        XCTAssertEqual(us.identity?.idNumber, "601230102")
+        XCTAssertNil(us.identity?.address, "a US order still drops a non-US address")
+
+        func euIdentity(_ identity: [String: Any], country: String = "DE") -> StripeEuIdentityInput? {
+            StripePrefill(["email": "buyer@example.test", "identity": identity], region: .eu(country: country))?.euIdentity
+        }
+        for broken in [address.merging(["country": "FR"]) { $1 }, address.merging(["postalCode": "10117!"]) { $1 },
+                       address.merging(["city": "Ber\nlin"]) { $1 }, address.merging(["line2": 7]) { $1 },
+                       address.merging(["state": 7]) { $1 }] {
+            let kept = try XCTUnwrap(euIdentity(["lastName": "Lovelace", "address": broken]))
+            XCTAssertNil(kept.address); XCTAssertEqual(kept.lastName, "Lovelace")
+        }
+        for codes: Any in [["de"], ["DEU"], [], ["DE", "DE"], "DE", [7]] {
+            XCTAssertNil(euIdentity(["lastName": "Lovelace", "nationalities": codes])?.nationalities, "\(codes)")
+        }
+        XCTAssertNil(euIdentity(["lastName": "Lovelace", "birthCountry": "DEU"])?.birthCountry)
+        XCTAssertNil(euIdentity(["ssn": "601230102"]), "an SSN alone is no EU identity")
+        let ireland = address.merging(["country": "IE", "postalCode": "D02 X285"]) { $1 }
+        XCTAssertNil(euIdentity(["address": ireland], country: "IE"), "an Irish address needs its county")
+        XCTAssertEqual(euIdentity(["address": ireland.merging(["state": "Dublin"]) { $1 }], country: "IE")?.address?.state, "Dublin")
+    }
+
     func testTheEnvelopeIsVersionOneForEveryRegion() throws {
         for region in [StripeOrderRegion.us, .eu(country: "DE")] {
             XCTAssertNoThrow(try StripeActionResponse(["version": 1, "status": "VERIFIED", "nextStep": "NONE"], region: region))

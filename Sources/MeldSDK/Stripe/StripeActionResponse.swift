@@ -54,7 +54,7 @@ struct StripeActionResponse: CustomStringConvertible {
                 guard let raw = raw as? String, let date = Self.date(raw) else { throw StripeNativeError.invalidResponse }
                 expiresAt = date
             } else { expiresAt = nil }
-            prefill = sdk["prefill"].flatMap { StripePrefill($0) }
+            prefill = sdk["prefill"].flatMap { StripePrefill($0, region: region) }
         } else { session = nil; secret = nil; expiresAt = nil; authentication = nil; intent = nil; prefill = nil }
         if let raw = value["customer"] {
             guard let customer = raw as? [String: Any], let fields = customer["missingFields"] as? [String],

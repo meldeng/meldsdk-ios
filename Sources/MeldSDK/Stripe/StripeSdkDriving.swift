@@ -24,6 +24,30 @@ struct StripeAddressInput: CustomStringConvertible {
     var description: String { "StripeAddressInput[REDACTED]" }
 }
 
+/// Transient EU identity input. It has no ID number: Stripe collects EU national identifiers separately.
+struct StripeEuIdentityInput: CustomStringConvertible {
+    var firstName: String?
+    var lastName: String?
+    var birthDay: Int?
+    var birthMonth: Int?
+    var birthYear: Int?
+    var address: StripeEuAddressInput?
+    var nationalities: [String]?
+    var birthCity: String?
+    var birthCountry: String?
+    var description: String { "StripeEuIdentityInput[REDACTED]" }
+}
+
+struct StripeEuAddressInput: CustomStringConvertible {
+    let line1: String
+    let line2: String?
+    let city: String
+    let state: String?
+    let postalCode: String
+    let country: String
+    var description: String { "StripeEuAddressInput[REDACTED]" }
+}
+
 enum StripeKycConfirmation { case confirmed, updateAddress }
 
 /// Provider SDK operations only. Meld HTTP, forms, attempt storage and event policy stay outside.
