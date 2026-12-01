@@ -16,6 +16,12 @@ protocol StripeFlowPresenting: AnyObject {
     func registration() async throws -> StripeRegistrationInput
     func identity(fields: [String]) async throws -> StripeIdentityInput
     func address() async throws -> StripeAddressInput
+    /// EU registration: the name is required and the phone carries its own country code.
+    func euRegistration() async throws -> StripeRegistrationInput
+    /// EU identity fields; the address is in `country`, the order's country.
+    func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput
+    /// The identifiers Stripe still needs, with any it refused marked.
+    func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission
     func showProgress(_ message: String)
     /// Tells the customer why the flow ends over the current form; returns once they dismiss it.
     func showRejection(title: String, message: String) async

@@ -1569,6 +1569,19 @@ private final class FlowForms: StripeFlowPresenting {
         return input
     }
     func address() async throws -> StripeAddressInput { calls.append("address"); return StripeAddressInput(line1: "Synthetic", line2: nil, city: "Synthetic", state: "CA", postalCode: "00000", country: "US") }
+    var euIdentityRequests: [[String]] = []
+    var identifierRequests: [StripeIdentifierRequirements] = []
+    func euRegistration() async throws -> StripeRegistrationInput {
+        calls.append("euRegistration"); return StripeRegistrationInput(name: "Ada Lovelace", phone: "+4915112345678")
+    }
+    func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput {
+        calls.append("euIdentity"); euIdentityRequests.append(fields)
+        return StripeForms.euIdentity(["firstName": "Ada", "nationalities": "DE"], country: country)
+    }
+    func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission {
+        calls.append("identifiers"); identifierRequests.append(requirements)
+        return StripeIdentifierSubmission(values: Dictionary(uniqueKeysWithValues: requirements.identifiers.map { ($0, "SYNTHETIC") }))
+    }
     func showProgress(_ message: String) {}
     var rejections: [String] = []
     var rejectionMessages: [String] = []
