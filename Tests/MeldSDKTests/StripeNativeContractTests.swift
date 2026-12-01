@@ -150,6 +150,30 @@ final class StripeNativeContractTests: XCTestCase {
         }
     }
 
+    func testVersionOneOrdersAreUsOnly() throws {
+        let value = try StripeNativeOrder(order(), environment: .sandbox)
+        XCTAssertEqual(value.region, .us)
+        XCTAssertEqual(value.currency, "USD")
+        try rejected { root in
+            root["paymentMethodType"] = "CREDIT_DEBIT_CARD"
+            root["payload"] = (root["payload"] as! [String: Any]).merging(["sourceCurrencyCode": "EUR", "countryCode": "DE"]) { $1 }
+        }
+    }
+
+    func testVersionTwoAcceptsOnlyAnEuCardOrderInEuros() throws {
+        let value = try StripeNativeOrder(euOrder(), environment: .sandbox)
+        XCTAssertEqual(value.region, .eu(country: "DE"))
+        XCTAssertEqual(value.currency, "EUR")
+        XCTAssertNil(value.merchantIdentifier)
+        XCTAssertThrowsError(try value.paymentRequest())
+        XCTAssertNoThrow(try StripeNativeOrder(euOrder(currency: "EUR", country: "IE"), environment: .sandbox))
+        for (currency, country) in [("USD", "DE"), ("EUR", "US"), ("USD", "US"), ("GBP", "GB"), ("EUR", "de"), ("EUR", "DEU"), ("EUR", "")] {
+            XCTAssertThrowsError(try StripeNativeOrder(euOrder(currency: currency, country: country), environment: .sandbox), "\(currency) \(country)")
+        }
+        XCTAssertThrowsError(try StripeNativeOrder(euOrder(method: "APPLE_PAY"), environment: .sandbox))
+        XCTAssertThrowsError(try StripeNativeOrder(euOrder(version: 3), environment: .sandbox))
+    }
+
     func testCheckoutCallbackPairsAreDistinctWhileOneInvocationCanBeReused() {
         let first = StripeCheckoutInvocation(), second = StripeCheckoutInvocation()
         XCTAssertNotEqual(first.callbackID, second.callbackID)
@@ -170,6 +194,21 @@ final class StripeNativeContractTests: XCTestCase {
 
     private func rejected(_ change: (inout [String: Any]) -> Void) throws {
         XCTAssertThrowsError(try StripeNativeOrder(order(change), environment: .sandbox))
+    }
+
+    private func euOrder(method: String = "CREDIT_DEBIT_CARD", version: Int = 2, currency: String = "EUR",
+                         country: String = "DE") throws -> MeldOrder {
+        try order { root in
+            root["paymentMethodType"] = method
+            root["headlessPresentation"] = ["surface": "NATIVE_SDK", "protocol": "STRIPE_CRYPTO_ONRAMP", "version": version]
+            root["payload"] = (root["payload"] as! [String: Any]).merging(["sourceCurrencyCode": currency, "countryCode": country]) { $1 }
+            if method == "CREDIT_DEBIT_CARD" {
+                var details = root["paymentMethodResponseDetails"] as! [String: Any]
+                var config = details["clientConfiguration"] as! [String: Any]
+                config.removeValue(forKey: "merchantIdentifier"); config["walletNetwork"] = "ethereum"
+                details["clientConfiguration"] = config; root["paymentMethodResponseDetails"] = details
+            }
+        }
     }
 
     private func order(_ change: (inout [String: Any]) -> Void = { _ in }) throws -> MeldOrder {

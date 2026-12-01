@@ -9,6 +9,12 @@ enum StripeNativeError: Error {
     case provider(String)
 }
 
+/// Where Stripe runs the order's KYC. Presentation version 1 is always the US; version 2 is an EU card order.
+enum StripeOrderRegion: Equatable {
+    case us
+    case eu(country: String)
+}
+
 /// Validated inputs for the native adapter. Descriptions never expose customer or SDK credentials.
 struct StripeNativeOrder: CustomStringConvertible {
     let id: String
@@ -21,13 +27,15 @@ struct StripeNativeOrder: CustomStringConvertible {
     let walletAddress: String
     let merchantIdentifier: String?
     let amount: Decimal
+    let currency: String
+    let region: StripeOrderRegion
     let actions: PaymentActionDescriptor
     var description: String { "StripeNativeOrder[REDACTED]" }
 
     init(_ order: MeldOrder, environment: MeldEnvironment) throws {
         guard let presentation = order.headlessPresentation,
               presentation.surface == "NATIVE_SDK", presentation.protocolName == "STRIPE_CRYPTO_ONRAMP",
-              presentation.version == 1,
+              presentation.version == 1 || presentation.version == 2,
               let id = StripeNativeValue.text(order.id, limit: 64),
               let method = order.paymentMethodType, ["APPLE_PAY", "CREDIT_DEBIT_CARD"].contains(method),
               let details = order.paymentMethodResponseDetails?.raw,
@@ -42,7 +50,8 @@ struct StripeNativeOrder: CustomStringConvertible {
               StripeNativeValue.matches(publicKey, "pk_\(sdkEnvironment == "PRODUCTION" ? "live" : "test")_[A-Za-z0-9]+"),
               let network = configuration["walletNetwork"] as? String, Self.networks.contains(network),
               let payload = order.raw["payload"] as? [String: Any],
-              payload["sourceCurrencyCode"] as? String == "USD", payload["countryCode"] as? String == "US",
+              let currency = payload["sourceCurrencyCode"] as? String, let country = payload["countryCode"] as? String,
+              let region = Self.region(version: presentation.version, method: method, currency: currency, country: country),
               let wallet = StripeNativeValue.text(payload["destinationWalletAddress"], limit: 255),
               let amount = StripeNativeValue.amount(payload["sourceAmount"])
         else { throw StripeNativeError.invalidOrder }
@@ -69,7 +78,21 @@ struct StripeNativeOrder: CustomStringConvertible {
         self.id = id; self.method = method; self.intent = intent; self.flow = flow
         expiresAt = Date(timeIntervalSince1970: TimeInterval(expiry))
         self.publicKey = publicKey; walletNetwork = network; walletAddress = wallet
-        merchantIdentifier = merchant; self.amount = amount; self.actions = actions
+        merchantIdentifier = merchant; self.amount = amount; self.currency = currency; self.region = region
+        self.actions = actions
+    }
+
+    private static func region(version: Int, method: String, currency: String, country: String) -> StripeOrderRegion? {
+        switch version {
+        case 1:
+            return currency == "USD" && country == "US" ? .us : nil
+        case 2:
+            guard method == "CREDIT_DEBIT_CARD", currency == "EUR", country != "US",
+                  StripeNativeValue.matches(country, "[A-Z]{2}") else { return nil }
+            return .eu(country: country)
+        default:
+            return nil
+        }
     }
 
     /// The networks `paymentRequest` asks for: Stripe's, plus any the host app enabled through `StripeAPI`.
