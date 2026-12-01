@@ -51,6 +51,40 @@ final class StripeSdkDriver: StripeSdkDriving {
             address: input.address.map(Self.address), dateOfBirth: birthday))
     }
 
+    func attachEuIdentity(_ input: StripeEuIdentityInput) async throws {
+        let birthday: KycInfo.DateOfBirth?
+        if let day = input.birthDay, let month = input.birthMonth, let year = input.birthYear {
+            birthday = .init(day: day, month: month, year: year)
+        } else { birthday = nil }
+        let info = KycInfo(firstName: input.firstName, lastName: input.lastName, idNumber: nil,
+                           address: input.address.map(Self.address), dateOfBirth: birthday,
+                           birthCountry: input.birthCountry, birthCity: input.birthCity, nationalities: input.nationalities)
+        try await coded { try await coordinator.attachKYCInfo(info: info) }
+    }
+
+    func missingIdentifiers() async throws -> StripeIdentifierRequirements {
+        let requirements = try await coded { try await coordinator.retrieveMissingIdentifiers() }
+        return StripeIdentifierRequirements(completed: false, identifiers: requirements.identifiers.map(\.type.rawValue),
+                                            alternatives: requirements.alternatives.map(Self.alternative), invalidIdentifiers: [])
+    }
+
+    func submitIdentifiers(_ submission: StripeIdentifierSubmission) async throws -> StripeIdentifierRequirements {
+        let identifiers = submission.values.sorted { $0.key < $1.key }
+            .map { ComplianceIdentifier(type: ComplianceIdentifierType(rawValue: $0.key), value: $0.value) }
+        let result = try await coded { try await coordinator.submitIdentifiers(identifiers) }
+        return StripeIdentifierRequirements(completed: result.completed, identifiers: result.identifiers.map(\.type.rawValue),
+                                            alternatives: result.alternatives.map(Self.alternative),
+                                            invalidIdentifiers: result.invalidIdentifiers.map(\.rawValue))
+    }
+
+    func attestUser(from presenter: UIViewController) async throws {
+        switch try await coded({ try await coordinator.presentUserAttestation(from: presenter) }) {
+        case .confirmed: return
+        case .canceled: throw StripeNativeError.cancelled
+        @unknown default: throw StripeNativeError.invalidResponse
+        }
+    }
+
     func verifyIdentity(from presenter: UIViewController) async throws {
         guard let reason = Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") as? String,
               !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -107,6 +141,24 @@ final class StripeSdkDriver: StripeSdkDriving {
     private static func address(_ value: StripeAddressInput) -> Address {
         Address(city: value.city, country: value.country, line1: value.line1, line2: value.line2,
                 postalCode: value.postalCode, state: value.state)
+    }
+
+    private static func address(_ value: StripeEuAddressInput) -> Address {
+        Address(city: value.city, country: value.country, line1: value.line1, line2: value.line2,
+                postalCode: value.postalCode, state: value.state)
+    }
+
+    private static func alternative(_ group: ComplianceIdentifierAlternativeGroup) -> StripeIdentifierAlternative {
+        StripeIdentifierAlternative(original: group.originalMissingIdentifiers.map(\.rawValue),
+                                    alternative: group.alternativeMissingIdentifiers.map(\.rawValue))
+    }
+
+    /// The EU calls report Stripe's API error code, never its messages, so the flow can tell a terminal refusal apart.
+    private func coded<T>(_ call: () async throws -> T) async throws -> T {
+        do { return try await call() } catch let error as StripeCryptoOnrampError {
+            let code = StripeNativeValue.matches(error.code, "[a-z0-9_]{1,64}") ? error.code : "unrecognized_error_code"
+            throw StripeNativeError.provider(code)
+        }
     }
 }
 

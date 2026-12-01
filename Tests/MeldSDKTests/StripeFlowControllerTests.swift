@@ -1583,6 +1583,11 @@ private final class FlowDriver: StripeSdkDriving {
     var countries: [String] = []
     var failRegistrations = 0
     var attached: [StripeIdentityInput] = []
+    var euAttached: [StripeEuIdentityInput] = []
+    var requirements = StripeIdentifierRequirements(completed: false, identifiers: [], alternatives: [], invalidIdentifiers: [])
+    var submitted: [StripeIdentifierSubmission] = []
+    var submitResults: [StripeIdentifierRequirements] = []
+    var attestationFailure: StripeNativeError?
     var hasAccountResult = true, failAuthentication = false, updateAddress = false, cancelCollection = false
     var checkoutCallbacks = 1, logouts = 0
     var callbackSession: String?
@@ -1604,6 +1609,17 @@ private final class FlowDriver: StripeSdkDriving {
         if failAuthentication { throw StripeNativeError.authorizationRequired }
     }
     func attachIdentity(_ input: StripeIdentityInput) async throws { calls.append("attachIdentity"); attached.append(input) }
+    func attachEuIdentity(_ input: StripeEuIdentityInput) async throws { calls.append("attachEuIdentity"); euAttached.append(input) }
+    func missingIdentifiers() async throws -> StripeIdentifierRequirements { calls.append("missingIdentifiers"); return requirements }
+    func submitIdentifiers(_ submission: StripeIdentifierSubmission) async throws -> StripeIdentifierRequirements {
+        calls.append("submitIdentifiers"); submitted.append(submission)
+        return submitResults.isEmpty
+            ? StripeIdentifierRequirements(completed: true, identifiers: [], alternatives: [], invalidIdentifiers: [])
+            : submitResults.removeFirst()
+    }
+    func attestUser(from presenter: UIViewController) async throws {
+        calls.append("attestUser"); if let attestationFailure { throw attestationFailure }
+    }
     func verifyIdentity(from presenter: UIViewController) async throws { calls.append("verifyIdentity") }
     func confirmIdentity(address: StripeAddressInput?, from presenter: UIViewController) async throws -> StripeKycConfirmation {
         calls.append("confirmIdentity"); if updateAddress { updateAddress = false; return .updateAddress }; return .confirmed

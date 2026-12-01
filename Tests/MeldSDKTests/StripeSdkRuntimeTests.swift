@@ -270,6 +270,14 @@ private final class FakeStripeSdk: StripeSdkDriving {
     func authorize(intent: String, from presenter: UIViewController) async throws -> String { "crc_synthetic" }
     func authenticate(secret: String) async throws {}
     func attachIdentity(_ input: StripeIdentityInput) async throws {}
+    func attachEuIdentity(_ input: StripeEuIdentityInput) async throws {}
+    func missingIdentifiers() async throws -> StripeIdentifierRequirements {
+        StripeIdentifierRequirements(completed: false, identifiers: [], alternatives: [], invalidIdentifiers: [])
+    }
+    func submitIdentifiers(_ submission: StripeIdentifierSubmission) async throws -> StripeIdentifierRequirements {
+        StripeIdentifierRequirements(completed: true, identifiers: [], alternatives: [], invalidIdentifiers: [])
+    }
+    func attestUser(from presenter: UIViewController) async throws {}
     func verifyIdentity(from presenter: UIViewController) async throws {}
     func confirmIdentity(address: StripeAddressInput?, from presenter: UIViewController) async throws -> StripeKycConfirmation { .confirmed }
     func registerWallet(address: String, network: String) async throws {}
