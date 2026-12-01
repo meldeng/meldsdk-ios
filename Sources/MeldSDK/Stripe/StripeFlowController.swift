@@ -66,6 +66,9 @@ final class StripeFlowController {
     private var verifiedTier: String?
     private var started = false
     private var refusedBeforePayment = false
+    /// EU: Stripe's document check finished once in this mount, so the same step again means Stripe is still reviewing.
+    private var identityVerified = false
+    private var identityRetried = false
     var mayHaveFinancialAttempt: Bool {
         !refusedBeforePayment && (financialStarted || ((try? store.record())?.submissionStarted ?? true))
     }
@@ -103,7 +106,7 @@ final class StripeFlowController {
             try await authenticate(authentication)
             guard try await verifyCustomer() else { return .verificationPending }
             if session == nil {
-                if verifiedTier != "L0", verifiedTier != "NONE" { try await confirmIdentity() }
+                if order.region == .us, verifiedTier != "L0", verifiedTier != "NONE" { try await confirmIdentity() }
                 guard try await stepUpOverLimits() else { return .verificationPending }
                 try await sdk { try await $0.registerWallet(address: self.order.walletAddress, network: self.order.walletNetwork) }
                 try requireWallet()
@@ -118,6 +121,7 @@ final class StripeFlowController {
                     result = try await action("CREATE_PAYMENT_SESSION", fields: ["paymentToken": token], key: key, retried: &retried)
                 } catch PaymentActionError.action(.providerRejected) where !retried { return .refused(.providerRejected) }
                 guard let created = result.session else {
+                    if order.region != .us, let outcome = try await euRefusal(result) { return outcome }
                     if result.status == "REJECTED", result.next == "SDK_COLLECT_KYC" || result.next == "SDK_VERIFY_IDENTITY" {
                         refusedBeforePayment = true
                         financialStarted = false
@@ -132,6 +136,8 @@ final class StripeFlowController {
             return try await continueSession(action("REFRESH_QUOTE", key: UUID()))
         } catch let rejection as StripeKycRejected {
             return .kycRejected(rejection.errors)
+        } catch is StripeVerificationRequired {
+            return mayHaveFinancialAttempt ? .verificationPending : .verificationRequired
         } catch StripeNativeError.cancelled {
             // Dismissing native checkout can race a payment. Only the server can resolve that outcome.
             guard lifetime.active else { throw StripeNativeError.cancelled }
@@ -181,6 +187,7 @@ final class StripeFlowController {
 
     /// A verified phone registers without a form; if Stripe refuses it, the customer enters one instead.
     private func register(email: String) async throws {
+        if case let .eu(country) = order.region { return try await registerEu(email: email, country: country) }
         if let phone = prefill?.phone {
             do {
                 try await sdk { try await $0.register(email: email, name: self.prefill?.fullName, phone: phone, country: "US") }
@@ -193,6 +200,22 @@ final class StripeFlowController {
         }
         let registration = try await forms.registration()
         try await sdk { try await $0.register(email: email, name: registration.name, phone: registration.phone, country: "US") }
+    }
+
+    /// Outside the US Stripe requires the customer's name, so a prefilled phone registers without a form only with one.
+    private func registerEu(email: String, country: String) async throws {
+        if let phone = prefill?.phone, let name = prefill?.fullName {
+            do {
+                try await sdk { try await $0.register(email: email, name: name, phone: phone, country: country) }
+                return
+            } catch StripeNativeError.cancelled {
+                throw StripeNativeError.cancelled
+            } catch {
+                try check()
+            }
+        }
+        let registration = try await forms.euRegistration()
+        try await sdk { try await $0.register(email: email, name: registration.name, phone: registration.phone, country: country) }
     }
 
     /// Each prefilled value is submitted at most once, so a value Stripe rejected is never resent.
@@ -253,6 +276,7 @@ final class StripeFlowController {
                                          "ADDRESS_CITY", "ADDRESS_STATE", "ADDRESS_POSTAL_CODE", "ADDRESS_COUNTRY"]
 
     private func verifyCustomer() async throws -> Bool {
+        if order.region != .us { return try await verifyEuCustomer() }
         var reads = 0, waits = 0
         while reads < 12 {
             let result = try await action("READ_CUSTOMER_STATUS")
@@ -321,6 +345,10 @@ final class StripeFlowController {
 
     /// L1 data is one-way, so a customer steps up only when the order is over their current limits.
     private func stepUpOverLimits() async throws -> Bool {
+        if order.region != .us {
+            guard let limits = try? await action("READ_LIMITS") else { try check(); return true }
+            return Self.euSteps.contains(limits.next) ? try await verifyCustomer() : true
+        }
         var previous: (step: String, tier: String?)?
         for _ in 0..<3 {
             guard let limits = try? await action("READ_LIMITS") else { try check(); return true }
@@ -339,6 +367,166 @@ final class StripeFlowController {
         }
         return true
     }
+
+    /// Stripe's EU resume table: payment derives each step from the customer's region, L2 tier and provided fields.
+    private func verifyEuCustomer() async throws -> Bool {
+        var reads = 0, waits = 0
+        while reads < 12 {
+            let result = try await action("READ_CUSTOMER_STATUS")
+            try result.validateCustomerAction(requiresDetails: true)
+            switch (result.status, result.next) {
+            case ("VERIFIED", "CREATE_PAYMENT_SESSION"), ("VERIFIED", "REFRESH_QUOTE"), ("VERIFIED", "NONE"):
+                verifiedTier = result.highestVerifiedTier
+                return true
+            case ("NOT_AVAILABLE", "REGION_NOT_SUPPORTED"):
+                throw PaymentMethodUnavailable(reason: Self.regionUnavailable)
+            // Stripe checks an attach asynchronously and keeps listing data it already holds.
+            case ("NOT_STARTED", "SDK_COLLECT_KYC")
+                where !attachedKeys.isEmpty && Set(result.missingFields.map(Self.prefillKey)).isSubset(of: attachedKeys):
+                guard waits < Self.attachWaitReads else { return false }
+                waits += 1
+                forms.showProgress("Checking your verification")
+                try await pause(); try check()
+                continue
+            case ("NOT_STARTED", "SDK_COLLECT_KYC"):
+                try await attachEu(try await euIdentity(fields: result.missingFields))
+                waits = 0
+            case ("PENDING", "SDK_COLLECT_IDENTIFIERS"):
+                try await collectIdentifiers()
+            case ("PENDING", "SDK_ACCEPT_ATTESTATION"):
+                try await attest()
+            case ("NOT_STARTED", "SDK_VERIFY_IDENTITY") where identityVerified, ("PENDING", "RETRY"):
+                forms.showProgress("Checking your verification")
+                try await pause(); try check()
+            case ("NOT_STARTED", "SDK_VERIFY_IDENTITY"):
+                try await verifyEuIdentity()
+            case ("REJECTED", "SDK_VERIFY_IDENTITY") where !identityRetried:
+                identityRetried = true
+                try await verifyEuIdentity()
+            case ("REJECTED", "SDK_VERIFY_IDENTITY"), ("REJECTED", "NONE"):
+                let message = mayHaveFinancialAttempt ? Self.rejectionMessageAfterPayment : Self.rejectionMessage
+                await forms.showRejection(title: Self.rejectionTitle, message: message)
+                throw StripeKycRejected(errors: result.rejectionErrors)
+            default: throw StripeNativeError.invalidResponse
+            }
+            reads += 1
+        }
+        return false
+    }
+
+    /// Prefilled EU values are submitted at most once; the form asks for whatever they do not cover.
+    private func euIdentity(fields: [String]) async throws -> StripeEuIdentityInput {
+        guard case let .eu(country) = order.region else { throw StripeNativeError.invalidOrder }
+        let wanted = (fields.isEmpty ? Self.euIdentityFields : fields).filter { Self.euKeys.contains(Self.prefillKey($0)) }
+        guard !wanted.isEmpty else { throw StripeNativeError.invalidResponse }
+        let known = prefill?.euIdentity, submitted = submittedPrefill
+        let covered: (String) -> Bool = {
+            guard let known, !submitted.contains($0) else { return false }
+            switch $0 {
+            case "FIRST_NAME": return known.firstName != nil
+            case "LAST_NAME": return known.lastName != nil
+            case "DATE_OF_BIRTH": return known.birthYear != nil
+            case "ADDRESS": return known.address != nil
+            case "NATIONALITIES": return known.nationalities != nil
+            case "BIRTH_CITY": return known.birthCity != nil
+            case "BIRTH_COUNTRY": return known.birthCountry != nil
+            default: return false
+            }
+        }
+        let remaining = wanted.filter { !covered(Self.prefillKey($0)) }
+        var input = remaining.isEmpty ? StripeEuIdentityInput() : try await forms.euIdentity(fields: remaining, country: country)
+        let used = Set(wanted.map(Self.prefillKey).filter(covered))
+        if let known {
+            if used.contains("FIRST_NAME") { input.firstName = known.firstName }
+            if used.contains("LAST_NAME") { input.lastName = known.lastName }
+            if used.contains("DATE_OF_BIRTH") {
+                input.birthDay = known.birthDay; input.birthMonth = known.birthMonth; input.birthYear = known.birthYear
+            }
+            if used.contains("ADDRESS") { input.address = known.address }
+            if used.contains("NATIONALITIES") { input.nationalities = known.nationalities }
+            if used.contains("BIRTH_CITY") { input.birthCity = known.birthCity }
+            if used.contains("BIRTH_COUNTRY") { input.birthCountry = known.birthCountry }
+        }
+        submittedPrefill.formUnion(used)
+        return input
+    }
+
+    private func attachEu(_ input: StripeEuIdentityInput) async throws {
+        try await sdk { try await $0.attachEuIdentity(input) }
+        if input.firstName != nil { attachedKeys.insert("FIRST_NAME") }
+        if input.lastName != nil { attachedKeys.insert("LAST_NAME") }
+        if input.birthYear != nil { attachedKeys.insert("DATE_OF_BIRTH") }
+        if input.address != nil { attachedKeys.insert("ADDRESS") }
+        if input.nationalities != nil { attachedKeys.insert("NATIONALITIES") }
+        if input.birthCity != nil { attachedKeys.insert("BIRTH_CITY") }
+        if input.birthCountry != nil { attachedKeys.insert("BIRTH_COUNTRY") }
+    }
+
+    /// Asks until Stripe holds every identifier it needs, with at most five submissions. With none to ask,
+    /// an empty submission records that, since Stripe may not mark identifiers done on its own.
+    private func collectIdentifiers() async throws {
+        var requirements = try await sdk { try await $0.missingIdentifiers() }
+        var submits = 0
+        if requirements.identifiers.isEmpty && requirements.alternatives.isEmpty {
+            submits += 1
+            requirements = try await sdk { try await $0.submitIdentifiers(StripeIdentifierSubmission(values: [:])) }
+        }
+        while !requirements.completed {
+            guard submits < Self.identifierSubmits, !requirements.identifiers.isEmpty || !requirements.alternatives.isEmpty
+            else { throw StripeVerificationRequired() }
+            let submission = try await forms.identifiers(requirements)
+            submits += 1
+            requirements = try await sdk { try await $0.submitIdentifiers(submission) }
+        }
+    }
+
+    private func attest() async throws {
+        let presenter = try await forms.handOff()
+        try await sdk { try await $0.attestUser(from: presenter) }
+    }
+
+    private func verifyEuIdentity() async throws {
+        let presenter = try await forms.handOff()
+        try await sdk { try await $0.verifyIdentity(from: presenter) }
+        identityVerified = true
+    }
+
+    /// Runs the step an EU session refusal or checkout names. KYC fields come from re-reading the customer, which lists them.
+    private func runEuStep(_ next: String) async throws {
+        switch next {
+        case "SDK_COLLECT_IDENTIFIERS": try await collectIdentifiers()
+        case "SDK_ACCEPT_ATTESTATION": try await attest()
+        case "SDK_VERIFY_IDENTITY": try await verifyEuIdentity()
+        default: break
+        }
+    }
+
+    /// An EU session create Stripe refused before any charge: a KYC step to run, the region, or a final KYC rejection.
+    private func euRefusal(_ result: StripeActionResponse) async throws -> Outcome? {
+        switch (result.status, result.next) {
+        case ("REJECTED", let next) where Self.euSteps.contains(next):
+            refusedBeforePayment = true; financialStarted = false
+            if next == "SDK_COLLECT_KYC" { _ = try await verifyCustomer() } else { try await runEuStep(next) }
+            return .verificationRequired
+        case ("FAILED", "REGION_NOT_SUPPORTED"):
+            refusedBeforePayment = true; financialStarted = false
+            throw PaymentMethodUnavailable(reason: Self.regionUnavailable)
+        case ("REJECTED", "NONE"):
+            refusedBeforePayment = true; financialStarted = false
+            await forms.showRejection(title: Self.rejectionTitle, message: Self.rejectionMessage)
+            return .kycRejected(result.rejectionErrors)
+        default:
+            return nil
+        }
+    }
+
+    private static let euSteps: Set<String> = ["SDK_COLLECT_KYC", "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION", "SDK_VERIFY_IDENTITY"]
+    private static let euIdentityFields = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ADDRESS_LINE_1", "ADDRESS_CITY",
+                                           "ADDRESS_POSTAL_CODE", "ADDRESS_COUNTRY", "NATIONALITIES", "BIRTH_CITY", "BIRTH_COUNTRY"]
+    private static let euKeys: Set<String> = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ADDRESS", "NATIONALITIES", "BIRTH_CITY",
+                                              "BIRTH_COUNTRY"]
+    private static let identifierSubmits = 5
+    static let regionUnavailable = "The provider doesn't serve this customer's country of residence. Choose another payment option."
 
     /// Stripe refused the session for more KYC (e.g. a risk-rule identity challenge) before any charge; ID checks need L1 first.
     private func stepUpAfterRefusal(_ next: String) async throws -> Outcome {
@@ -390,7 +578,8 @@ final class StripeFlowController {
                             throw StripeNativeError.actionRequired
                         }
                         guard response.session == requested else { throw StripeNativeError.invalidResponse }
-                        if ["SDK_COLLECT_KYC", "SDK_VERIFY_IDENTITY", "SDK_REGISTER_WALLET", "REFRESH_QUOTE"].contains(response.next) {
+                        if ["SDK_COLLECT_KYC", "SDK_VERIFY_IDENTITY", "SDK_REGISTER_WALLET", "REFRESH_QUOTE",
+                            "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"].contains(response.next) {
                             followUp = response
                             throw StripeNativeError.actionRequired
                         }
@@ -410,6 +599,9 @@ final class StripeFlowController {
                 if let followUp { result = followUp; continue }
                 if authorizationRequired { throw StripeNativeError.authorizationRequired }
                 return try observe(await action("READ_SUBMISSION").submission())
+            case ("REJECTED", let next) where order.region != .us && Self.euSteps.contains(next):
+                try await runEuStep(next)
+                guard try await verifyCustomer() else { return .verificationPending }
             case ("REJECTED", "SDK_COLLECT_KYC"), ("REJECTED", "SDK_VERIFY_IDENTITY"):
                 if result.next == "SDK_VERIFY_IDENTITY" {
                     let presenter = try await forms.handOff()
@@ -492,3 +684,6 @@ final class StripeFlowController {
 
 /// Stripe still rejects the customer after they submitted the full identity form.
 private struct StripeKycRejected: Error { let errors: [String] }
+
+/// An EU step cannot finish in this order; a new order can pick it up.
+private struct StripeVerificationRequired: Error {}

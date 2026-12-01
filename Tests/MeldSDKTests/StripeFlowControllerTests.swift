@@ -1393,6 +1393,247 @@ final class StripeFlowControllerTests: XCTestCase {
         }
     }
 
+    func testAnEuOrderRunsStripesEuKycBeforeCollectingTheCard() async throws {
+        let h = try FlowHarness(registration: true, eu: true)
+        h.driver.hasAccountResult = false
+        h.client.responses = [FlowHarness.bootstrap(prefill: FlowHarness.euPrefill)] + Array(FlowHarness.bootstrap.dropFirst()) + [
+            FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC"), FlowHarness.customer("PENDING", next: "SDK_COLLECT_IDENTIFIERS"),
+            FlowHarness.customer("PENDING", next: "SDK_ACCEPT_ATTESTATION"), FlowHarness.customer("NOT_STARTED", next: "SDK_VERIFY_IDENTITY"),
+            FlowHarness.customer("PENDING", next: "RETRY"), FlowHarness.customer(tier: "L2"),
+            FlowHarness.payment(), FlowHarness.payment(), FlowHarness.read("SUBMITTED", "WAIT_FOR_PAYMENT")]
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.driver.calls, ["hasAccount", "register", "authorize", "attachEuIdentity", "missingIdentifiers", "submitIdentifiers",
+                                        "attestUser", "verifyIdentity", "registerWallet", "collectPayment", "createPaymentToken", "checkout"],
+                       "no KYC confirm screen, and the card is collected only after Stripe verifies the customer")
+        XCTAssertEqual(h.driver.countries, ["DE"])
+        XCTAssertEqual(h.driver.registrations, ["Ada Lovelace +4915112345678"])
+        XCTAssertTrue(h.forms.calls.isEmpty, "the prefill covers every EU field")
+        let attached = try XCTUnwrap(h.driver.euAttached.first)
+        XCTAssertEqual(attached.firstName, "Ada"); XCTAssertEqual(attached.birthYear, 1990)
+        XCTAssertEqual(attached.nationalities, ["DE"]); XCTAssertEqual(attached.birthCity, "Berlin"); XCTAssertEqual(attached.birthCountry, "DE")
+        XCTAssertEqual(attached.address?.country, "DE"); XCTAssertNil(attached.address?.state)
+        XCTAssertEqual(h.driver.submitted.map(\.values), [[:]], "with no identifier required, Stripe gets one empty submission")
+        XCTAssertNil(h.driver.collectedRequest)
+        XCTAssertEqual(h.client.calls.map(\.operation).filter { $0 == "READ_CUSTOMER_STATUS" }.count, 6)
+        await h.flow.close()
+    }
+
+    func testAnEuCustomerWithoutAKnownNameRegistersThroughTheEuForm() async throws {
+        let h = try FlowHarness(registration: true, eu: true)
+        h.driver.hasAccountResult = false
+        h.client.responses = [FlowHarness.bootstrap(prefill: ["email": "buyer@example.test", "phone": "+4915112345678"])] +
+            Array(FlowHarness.bootstrap.dropFirst()) + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.forms.calls, ["euRegistration"])
+        XCTAssertEqual(h.driver.registrations, ["Ada Lovelace +4915112345678"])
+        XCTAssertEqual(h.driver.countries, ["DE"])
+        await h.flow.close()
+    }
+
+    func testAnEuFormAsksOnlyForWhatThePrefillDoesNotCoverAndNeverResendsIt() async throws {
+        let h = try FlowHarness(eu: true)
+        let prefill: [String: Any] = ["email": "buyer@example.test", "identity": ["firstName": "Ada", "ssn": "601230102"]]
+        h.client.responses = [FlowHarness.bootstrap(prefill: prefill)] + Array(FlowHarness.bootstrap.dropFirst()) + [
+            FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC", missing: ["FIRST_NAME", "NATIONALITIES", "BIRTH_CITY"]),
+            FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC", missing: ["FIRST_NAME", "BIRTH_COUNTRY"])] + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.forms.euIdentityRequests, [["NATIONALITIES", "BIRTH_CITY"], ["FIRST_NAME", "BIRTH_COUNTRY"]],
+                       "a prefilled name Stripe still lists is asked, not sent again")
+        XCTAssertEqual(h.driver.euAttached.map(\.firstName), ["Ada", "Typed"])
+        XCTAssertEqual(h.driver.euAttached.first?.nationalities, ["DE"])
+        XCTAssertNil(h.driver.euAttached.first?.birthCountry)
+        XCTAssertFalse(h.driver.calls.contains("attachIdentity"))
+        await h.flow.close()
+    }
+
+    func testAnEuAttachStripeIsStillCheckingWaitsAndThenEndsAsPending() async throws {
+        let h = try FlowHarness(eu: true)
+        let checking = FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC", missing: ["BIRTH_CITY"])
+        h.client.responses = FlowHarness.eu() + [checking] + Array(repeating: checking, count: 16)
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .verificationPending)
+        XCTAssertEqual(h.forms.euIdentityRequests, [["BIRTH_CITY"]])
+        XCTAssertEqual(h.driver.euAttached.count, 1)
+        XCTAssertFalse(h.driver.calls.contains("collectPayment"))
+        await h.flow.close()
+    }
+
+    func testAnEuOrderAcceptsAnIdentifierStepFromLinkCompletion() async throws {
+        let h = try FlowHarness(eu: true)
+        h.driver.requirements = StripeIdentifierRequirements(completed: false, identifiers: ["it_cf"], alternatives: [], invalidIdentifiers: [])
+        h.client.responses = FlowHarness.eu(link: FlowHarness.read("PENDING", "SDK_COLLECT_IDENTIFIERS")) +
+            [FlowHarness.customer("PENDING", next: "SDK_COLLECT_IDENTIFIERS")] + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.forms.identifierRequests.map(\.identifiers), [["it_cf"]])
+        XCTAssertEqual(h.driver.submitted.map(\.values), [["it_cf": "SYNTHETIC"]])
+        await h.flow.close()
+    }
+
+    func testTheIdentifierLoopReasksWhatRemainsMarksRefusalsAndStopsAtFiveSubmissions() async throws {
+        func remaining(_ identifiers: [String], invalid: [String] = []) -> StripeIdentifierRequirements {
+            StripeIdentifierRequirements(completed: false, identifiers: identifiers, alternatives: [], invalidIdentifiers: invalid)
+        }
+        let done = StripeIdentifierRequirements(completed: true, identifiers: [], alternatives: [], invalidIdentifiers: [])
+        let cases: [(String, [StripeIdentifierRequirements], StripeFlowController.Outcome, Int)] = [
+            ("re-asks the one still missing", [remaining(["es_nif"]), done], .submitted, 2),
+            ("marks a refused one", [remaining(["it_cf"], invalid: ["it_cf"]), done], .submitted, 2),
+            ("nothing left to ask", [remaining([], invalid: ["it_cf"])], .verificationRequired, 1),
+            ("five submissions", Array(repeating: remaining(["it_cf"], invalid: ["it_cf"]), count: 6), .verificationRequired, 5),
+        ]
+        for (name, results, expected, submits) in cases {
+            let h = try FlowHarness(eu: true)
+            h.driver.requirements = remaining(["it_cf", "es_nif"])
+            h.driver.submitResults = results
+            h.client.responses = FlowHarness.eu() + [FlowHarness.customer("PENDING", next: "SDK_COLLECT_IDENTIFIERS")] +
+                (expected == .submitted ? FlowHarness.paid : [])
+            let outcome = try await h.flow.run()
+            XCTAssertEqual(outcome, expected, name)
+            XCTAssertEqual(h.driver.submitted.count, submits, name)
+            XCTAssertEqual(h.forms.identifierRequests.first, remaining(["it_cf", "es_nif"]), name)
+            if submits == 2 { XCTAssertEqual(h.forms.identifierRequests.last, results.first, name) }
+            XCTAssertEqual(h.driver.calls.contains("collectPayment"), expected == .submitted, name)
+            XCTAssertEqual(h.flow.mayHaveFinancialAttempt, expected == .submitted, name)
+            await h.flow.close()
+        }
+    }
+
+    func testAnEmptyFirstIdentifierListIsSubmittedOnceBeforeAskingWhatStripeStillNeeds() async throws {
+        let h = try FlowHarness(eu: true)
+        h.driver.submitResults = [StripeIdentifierRequirements(completed: false, identifiers: ["mt_nic"],
+            alternatives: [StripeIdentifierAlternative(original: ["mt_nic"], alternative: ["mt_pp"])], invalidIdentifiers: [])]
+        h.client.responses = FlowHarness.eu() + [FlowHarness.customer("PENDING", next: "SDK_COLLECT_IDENTIFIERS")] + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.driver.submitted.map(\.values), [[:], ["mt_nic": "SYNTHETIC"]])
+        XCTAssertEqual(h.forms.identifierRequests.map(\.alternatives.count), [1])
+        await h.flow.close()
+    }
+
+    func testTheEuAttestationCancelsOrEndsTerminallyWithoutPaying() async throws {
+        for failure in [StripeNativeError.cancelled, .provider("crypto_onramp_missing_tax_attestation")] {
+            let h = try FlowHarness(eu: true)
+            h.driver.attestationFailure = failure
+            h.client.responses = FlowHarness.eu() + [FlowHarness.customer("PENDING", next: "SDK_ACCEPT_ATTESTATION")]
+            if case .cancelled = failure {
+                let outcome = try await h.flow.run()
+                XCTAssertEqual(outcome, .cancelled)
+            } else {
+                do { _ = try await h.flow.run(); XCTFail("Expected a terminal failure") } catch let error as StripeNativeError {
+                    XCTAssertEqual(String(describing: error), String(describing: failure))
+                    let reported = StripePaymentSession.failure(error, mayHaveFinancialAttempt: h.flow.mayHaveFinancialAttempt, orderId: "o")
+                    XCTAssertEqual(reported.code, MeldErrorCode.presentationFailed)
+                    XCTAssertTrue(reported.detail?.contains("crypto_onramp_missing_tax_attestation") ?? false)
+                }
+            }
+            XCTAssertEqual(h.driver.calls.filter { $0 == "attestUser" }.count, 1)
+            XCTAssertFalse(h.driver.calls.contains("collectPayment"))
+            await h.flow.close()
+        }
+    }
+
+    func testAnEuMaxAttemptsRejectionEndsWithStripesReasons() async throws {
+        let h = try FlowHarness(eu: true)
+        h.client.responses = FlowHarness.eu() + [FlowHarness.customer("REJECTED", next: "NONE", tiers: ["L0": "NOT_AVAILABLE", "L2": "REJECTED"],
+            errors: ["L2": ["ID_DOCUMENT_VERIFICATION_FAILED", "MAX_VERIFICATION_ATTEMPTS_REACHED"]])]
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .kycRejected(["ID_DOCUMENT_VERIFICATION_FAILED", "MAX_VERIFICATION_ATTEMPTS_REACHED"]))
+        XCTAssertEqual(h.forms.rejections, [StripeFlowController.rejectionTitle])
+        XCTAssertFalse(h.driver.calls.contains("verifyIdentity"))
+        await h.flow.close()
+    }
+
+    func testAnEuDocumentCheckRepeatedAfterCompletionWaitsAndARejectedOneIsRetriedOnce() async throws {
+        let repeated = try FlowHarness(eu: true)
+        repeated.client.responses = FlowHarness.eu() + [FlowHarness.customer("NOT_STARTED", next: "SDK_VERIFY_IDENTITY"),
+            FlowHarness.customer("NOT_STARTED", next: "SDK_VERIFY_IDENTITY")] + FlowHarness.paid
+        let repeatedOutcome = try await repeated.flow.run()
+        XCTAssertEqual(repeatedOutcome, .submitted)
+        XCTAssertEqual(repeated.driver.calls.filter { $0 == "verifyIdentity" }.count, 1)
+        await repeated.flow.close()
+
+        let rejected = try FlowHarness(eu: true)
+        let failed = FlowHarness.customer("REJECTED", next: "SDK_VERIFY_IDENTITY", tiers: ["L2": "REJECTED"],
+                                          errors: ["L2": ["ID_DOCUMENT_VERIFICATION_FAILED"]])
+        rejected.client.responses = FlowHarness.eu() + [failed, failed]
+        let rejectedOutcome = try await rejected.flow.run()
+        XCTAssertEqual(rejectedOutcome, .kycRejected(["ID_DOCUMENT_VERIFICATION_FAILED"]))
+        XCTAssertEqual(rejected.driver.calls.filter { $0 == "verifyIdentity" }.count, 1)
+        await rejected.flow.close()
+    }
+
+    func testRegionNotSupportedIsAnUnavailableMethodOnlyForAnEuOrder() async throws {
+        for eu in [true, false] {
+            let h = try FlowHarness(eu: eu)
+            h.client.responses = (eu ? FlowHarness.eu() : FlowHarness.bootstrap) +
+                [FlowHarness.customer("NOT_AVAILABLE", next: "REGION_NOT_SUPPORTED")]
+            do { _ = try await h.flow.run(); XCTFail("Expected a failure") } catch {
+                let reported = StripePaymentSession.failure(error, mayHaveFinancialAttempt: false, orderId: "o")
+                XCTAssertEqual(reported.code, eu ? MeldErrorCode.paymentMethodUnavailable : MeldErrorCode.presentationFailed)
+            }
+            await h.flow.close()
+        }
+    }
+
+    func testAnEuSessionRefusalRunsTheNamedStepOrEndsWithoutClaimingAPayment() async throws {
+        let attestation = try FlowHarness(eu: true)
+        attestation.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.read("REJECTED", "SDK_ACCEPT_ATTESTATION")]
+        let attestationOutcome = try await attestation.flow.run()
+        XCTAssertEqual(attestationOutcome, .verificationRequired)
+        XCTAssertEqual(attestation.driver.calls.suffix(2), ["createPaymentToken", "attestUser"])
+        XCTAssertFalse(attestation.flow.mayHaveFinancialAttempt)
+        await attestation.flow.close()
+
+        let kyc = try FlowHarness(eu: true)
+        kyc.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.read("REJECTED", "SDK_COLLECT_KYC"),
+            FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC", missing: ["BIRTH_COUNTRY"]), FlowHarness.customer()]
+        let kycOutcome = try await kyc.flow.run()
+        XCTAssertEqual(kycOutcome, .verificationRequired)
+        XCTAssertEqual(kyc.forms.euIdentityRequests, [["BIRTH_COUNTRY"]], "the fields come from the customer, never a fixed DOB and ID number")
+        XCTAssertTrue(kyc.forms.identityRequests.isEmpty)
+        await kyc.flow.close()
+
+        let region = try FlowHarness(eu: true)
+        region.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.read("FAILED", "REGION_NOT_SUPPORTED")]
+        do { _ = try await region.flow.run(); XCTFail("Expected an unavailable method") } catch {
+            XCTAssertFalse(region.flow.mayHaveFinancialAttempt)
+            XCTAssertEqual(StripePaymentSession.failure(error, mayHaveFinancialAttempt: region.flow.mayHaveFinancialAttempt, orderId: "o").code,
+                           MeldErrorCode.paymentMethodUnavailable)
+        }
+        await region.flow.close()
+
+        let identity = try FlowHarness(eu: true)
+        identity.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.read("REJECTED", "NONE")]
+        let identityOutcome = try await identity.flow.run()
+        XCTAssertEqual(identityOutcome, .kycRejected([]))
+        XCTAssertEqual(identity.forms.rejectionMessages, [StripeFlowController.rejectionMessage])
+        XCTAssertFalse(identity.flow.mayHaveFinancialAttempt)
+        await identity.flow.close()
+
+        let us = try FlowHarness()
+        us.client.responses = FlowHarness.bootstrap + [FlowHarness.customer(), FlowHarness.read("REJECTED", "NONE")]
+        do { _ = try await us.flow.run(); XCTFail("A US order keeps failing closed") } catch StripeNativeError.invalidResponse { }
+        XCTAssertTrue(us.flow.mayHaveFinancialAttempt)
+        await us.flow.close()
+    }
+
+    func testAnEuCheckoutFollowUpRunsTheStepThenReverifiesTheSameSession() async throws {
+        let h = try FlowHarness(eu: true)
+        h.client.responses = FlowHarness.eu() + [FlowHarness.customer(), FlowHarness.payment(),
+            FlowHarness.payment("REJECTED", next: "SDK_COLLECT_IDENTIFIERS", secret: false), FlowHarness.customer(next: "NONE"),
+            FlowHarness.payment(), FlowHarness.payment(), FlowHarness.read("SUBMITTED", "WAIT_FOR_PAYMENT")]
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.driver.calls.filter { $0 == "submitIdentifiers" }.count, 1)
+        XCTAssertEqual(h.driver.calls.filter { $0 == "checkout" }.count, 2)
+        XCTAssertEqual(h.driver.calls.filter { $0 == "createPaymentToken" }.count, 1)
+        XCTAssertEqual(h.client.calls.filter { $0.operation == "CREATE_PAYMENT_SESSION" }.count, 1)
+        await h.flow.close()
+    }
+
     func testAUsOrderFailsClosedOnAnEuStepFromLinkCompletion() async throws {
         let h = try FlowHarness()
         h.client.responses = Array(FlowHarness.bootstrap.prefix(2)) + [FlowHarness.read("PENDING", "SDK_COLLECT_IDENTIFIERS")]
@@ -1409,10 +1650,10 @@ private final class FlowHarness {
     let lifetime = StripeFlowLifetime(), factory = FlowCounter(), wallet = FlowWallet()
     let store: FlowStore
     let flow: StripeFlowController
-    init(applePay: Bool = false, registration: Bool = false, store: FlowStore = FlowStore(),
+    init(applePay: Bool = false, registration: Bool = false, eu: Bool = false, store: FlowStore = FlowStore(),
          wire: URLSessionConfiguration? = nil) throws {
         self.store = store
-        let order = try Self.order(applePay: applePay, registration: registration)
+        let order = try Self.order(applePay: applePay, registration: registration, eu: eu)
         let counter = factory, driver = driver, wallet = wallet
         let request = applePay ? try order.paymentRequest() : nil
         let transport: PaymentActionSending
@@ -1437,6 +1678,14 @@ private final class FlowHarness {
     static let sumsubPrefillWithSsn: [String: Any] = ["email": "buyer@example.test", "identity": [
         "firstName": "Ada", "lastName": "Lovelace", "dateOfBirth": "1990-03-15", "ssn": "601230102",
         "address": ["line1": "1 Market St", "city": "San Francisco", "state": "CA", "postalCode": "94105", "country": "US"]]]
+    static let euPrefill: [String: Any] = ["email": "buyer@example.test", "phone": "+4915112345678", "fullName": "Ada Lovelace", "identity": [
+        "firstName": "Ada", "lastName": "Lovelace", "dateOfBirth": "1990-03-15", "ssn": "601230102", "nationalities": ["DE"],
+        "birthCity": "Berlin", "birthCountry": "DE",
+        "address": ["line1": "Unter den Linden 1", "city": "Berlin", "postalCode": "10117", "country": "DE"]]]
+    static let paid: [Result<[String: Any], Error>] = [customer(), payment(), payment(), read("SUBMITTED", "WAIT_FOR_PAYMENT")]
+    static func eu(link: Result<[String: Any], Error> = bootstrap[2]) -> [Result<[String: Any], Error>] {
+        [bootstrap(prefill: ["email": "buyer@example.test"]), bootstrap[1], link]
+    }
     static let allIdentityFields = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ID_NUMBER", "ADDRESS_LINE_1",
                                     "ADDRESS_CITY", "ADDRESS_STATE", "ADDRESS_POSTAL_CODE", "ADDRESS_COUNTRY"]
     static let authToken: Result<[String: Any], Error> = .success(["version": 1, "status": "READY", "nextStep": "SDK_AUTHORIZE", "sdk": ["clientSecret": "latcs_synthetic", "expiresAt": "2030-01-01T00:00:00Z"]])
@@ -1461,13 +1710,17 @@ private final class FlowHarness {
         if secret { sdk["clientSecret"] = "cos_synthetic_secret" }
         return .success(["version": 1, "status": status, "nextStep": next, "sdk": sdk])
     }
-    static func order(applePay: Bool = false, registration: Bool = false) throws -> StripeNativeOrder {
+    static func order(applePay: Bool = false, registration: Bool = false, eu: Bool = false) throws -> StripeNativeOrder {
         var json: [String: Any] = ["id": "synthetic-order", "paymentMethodType": applePay ? "APPLE_PAY" : "CREDIT_DEBIT_CARD",
             "headlessPresentation": ["surface": "NATIVE_SDK", "protocol": "STRIPE_CRYPTO_ONRAMP", "version": 1],
             "payload": ["serviceProvider": "TEST_PROVIDER", "sourceAmount": 20, "sourceCurrencyCode": "USD", "countryCode": "US", "destinationWalletAddress": "wallet-synthetic"],
             "paymentMethodResponseDetails": ["sdkBootstrapType": "STRIPE_CRYPTO_ONRAMP", "providerIntentId": "lai_synthetic", "sdkFlow": "AUTHORIZE", "sdkEnvironment": "SANDBOX", "expiresAtEpochSeconds": 1_900_000_000, "continuationToken": "synthetic-bearer", "clientConfiguration": ["publicKey": "pk_test_synthetic", "walletNetwork": "base", "merchantIdentifier": "merchant.example.stripe"]],
             "paymentActions": ["version": 1, "endpoint": "/crypto/order/headless/onramp/TEST_PROVIDER/synthetic-order/actions", "bearerTokenPointer": "/paymentMethodResponseDetails/continuationToken",
                 "operations": ["READ_SUBMISSION", "READ_CUSTOMER_STATUS", "READ_LIMITS", "COMPLETE_CUSTOMER_LINK", "CREATE_CUSTOMER_AUTH_TOKEN", "PREPARE_CUSTOMER_AUTHORIZATION", "CREATE_PAYMENT_SESSION", "CONFIRM_PAYMENT", "REFRESH_QUOTE"].enumerated().map { ["operation": $0.element, "idempotencyKeyRequired": $0.offset >= 3] as [String: Any] }]]
+        if eu {
+            json["headlessPresentation"] = ["surface": "NATIVE_SDK", "protocol": "STRIPE_CRYPTO_ONRAMP", "version": 2]
+            json["payload"] = (json["payload"] as! [String: Any]).merging(["sourceCurrencyCode": "EUR", "countryCode": "DE"]) { $1 }
+        }
         if registration {
             var details = json["paymentMethodResponseDetails"] as! [String: Any]
             details["sdkFlow"] = "REGISTER"
@@ -1576,7 +1829,13 @@ private final class FlowForms: StripeFlowPresenting {
     }
     func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput {
         calls.append("euIdentity"); euIdentityRequests.append(fields)
-        return StripeForms.euIdentity(["firstName": "Ada", "nationalities": "DE"], country: country)
+        let typed: [String: [String: String]] = ["FIRST_NAME": ["firstName": "Typed"], "LAST_NAME": ["lastName": "Typed"],
+            "DATE_OF_BIRTH": ["birthday": "1990-03-15"], "NATIONALITIES": ["nationalities": "DE"], "BIRTH_CITY": ["birthCity": "Berlin"],
+            "BIRTH_COUNTRY": ["birthCountry": "DE"], "ADDRESS": ["line1": "Typed 1", "city": "Berlin", "postalCode": "10117"]]
+        let values = fields.reduce(into: [String: String]()) { values, field in
+            values.merge(typed[field.hasPrefix("ADDRESS_") ? "ADDRESS" : field] ?? [:]) { $1 }
+        }
+        return StripeForms.euIdentity(values, country: country)
     }
     func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission {
         calls.append("identifiers"); identifierRequests.append(requirements)
