@@ -45,6 +45,25 @@ final class StripeEuFormsTests: XCTestCase {
         XCTAssertNil(StripeForms.euIdentity(["nationalities": "DE"], country: "DE").address)
     }
 
+    func testAKnownIrishAddressAsksOnlyForItsCountyAndKeepsTheRest() async throws {
+        let known = StripeEuAddressInput(line1: "1 Grafton St", line2: nil, city: "Dublin", state: nil, postalCode: "D02 X285", country: "IE")
+        XCTAssertEqual(StripeForms.euIdentityFields(["ADDRESS_STATE", "BIRTH_CITY"], country: "IE", address: known), [.birthCity, .county])
+        XCTAssertNil(StripeForms.euIdentity([:], country: "IE", address: known).address, "no county typed, no address")
+        try await withForms { root, forms in
+            let answer = Task { try await forms.euIdentity(fields: ["ADDRESS_STATE"], country: "IE", address: known) }
+            let form = try await self.form(over: root)
+            let labels = self.labels(in: form.view)
+            XCTAssertTrue(labels.contains(Locale.current.localizedString(forRegionCode: "IE")!))
+            XCTAssertFalse(labels.contains("Street address"))
+            self.type(["County": "Dublin"], in: form)
+            self.tapContinue(form)
+            let input = try await self.answer(answer, closing: forms)
+            let address = try XCTUnwrap(input.address)
+            XCTAssertEqual([address.line1, address.city, address.postalCode, address.country], ["1 Grafton St", "Dublin", "D02 X285", "IE"])
+            XCTAssertEqual(address.state, "Dublin"); XCTAssertNil(address.line2)
+        }
+    }
+
     func testIdentifierFormAsksForRequiredIdsAndOneSetOfEachAlternative() {
         let form = StripeForms.identifierForm(StripeIdentifierRequirements(
             completed: false, identifiers: ["it_cf", "mt_nic", "it_cf"],

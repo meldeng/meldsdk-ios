@@ -18,8 +18,8 @@ protocol StripeFlowPresenting: AnyObject {
     func address() async throws -> StripeAddressInput
     /// EU registration: the name is required and the phone carries its own country code.
     func euRegistration() async throws -> StripeRegistrationInput
-    /// EU identity fields; the address is in `country`, the order's country.
-    func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput
+    /// EU identity fields; the address is in `country`, the order's country. A given `address` lacks only its state.
+    func euIdentity(fields: [String], country: String, address: StripeEuAddressInput?) async throws -> StripeEuIdentityInput
     /// The identifiers Stripe still needs, with any it refused marked.
     func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission
     func showProgress(_ message: String)
@@ -423,16 +423,18 @@ final class StripeFlowController {
             default: return false
             }
         }
-        let remaining = wanted.filter { !covered(Self.prefillKey($0)) }
-        var input = remaining.isEmpty ? StripeEuIdentityInput() : try await forms.euIdentity(fields: remaining, country: country)
         let used = Set(wanted.map(Self.prefillKey).filter(covered))
+        let countyless = used.contains("ADDRESS") && country == "IE" && known?.address?.state == nil ? known?.address : nil
+        let remaining = wanted.filter { !covered(Self.prefillKey($0)) } + (countyless == nil ? [] : ["ADDRESS_STATE"])
+        var input = remaining.isEmpty ? StripeEuIdentityInput()
+            : try await forms.euIdentity(fields: remaining, country: country, address: countyless)
         if let known {
             if used.contains("FIRST_NAME") { input.firstName = known.firstName }
             if used.contains("LAST_NAME") { input.lastName = known.lastName }
             if used.contains("DATE_OF_BIRTH") {
                 input.birthDay = known.birthDay; input.birthMonth = known.birthMonth; input.birthYear = known.birthYear
             }
-            if used.contains("ADDRESS") { input.address = known.address }
+            if used.contains("ADDRESS"), countyless == nil { input.address = known.address }
             if used.contains("NATIONALITIES") { input.nationalities = known.nationalities }
             if used.contains("BIRTH_CITY") { input.birthCity = known.birthCity }
             if used.contains("BIRTH_COUNTRY") { input.birthCountry = known.birthCountry }

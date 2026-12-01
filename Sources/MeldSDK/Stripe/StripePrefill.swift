@@ -45,7 +45,7 @@ struct StripePrefill: CustomStringConvertible {
         return empty ? nil : identity
     }
 
-    /// Ireland's address needs its county; other EU addresses take an optional state.
+    /// An EU address takes an optional state; Ireland's county, when it is missing, is asked for on its own.
     private static func euAddress(_ raw: Any, country: String) -> StripeEuAddressInput? {
         guard let value = raw as? [String: Any], value["country"] as? String == country,
               let line1 = euText(value["line1"], .line1), let city = euText(value["city"], .city),
@@ -55,7 +55,6 @@ struct StripePrefill: CustomStringConvertible {
         if value["line2"] != nil, line2 == nil { return nil }
         let state = value["state"] == nil ? nil : euText(value["state"], country == "IE" ? .county : .state)
         if value["state"] != nil, state == nil { return nil }
-        if country == "IE", state == nil { return nil }
         return StripeEuAddressInput(line1: line1, line2: line2, city: city, state: state, postalCode: postalCode, country: country)
     }
 

@@ -251,7 +251,8 @@ final class StripeActionResponseTests: XCTestCase {
         XCTAssertNil(euIdentity(["lastName": "Lovelace", "birthCountry": "DEU"])?.birthCountry)
         XCTAssertNil(euIdentity(["ssn": "601230102"]), "an SSN alone is no EU identity")
         let ireland = address.merging(["country": "IE", "postalCode": "D02 X285"]) { $1 }
-        XCTAssertNil(euIdentity(["address": ireland], country: "IE"), "an Irish address needs its county")
+        let countyless = try XCTUnwrap(euIdentity(["address": ireland], country: "IE")?.address, "the county is asked for on its own")
+        XCTAssertEqual(countyless.line1, "Unter den Linden 1"); XCTAssertEqual(countyless.postalCode, "D02 X285"); XCTAssertNil(countyless.state)
         XCTAssertEqual(euIdentity(["address": ireland.merging(["state": "Dublin"]) { $1 }], country: "IE")?.address?.state, "Dublin")
     }
 

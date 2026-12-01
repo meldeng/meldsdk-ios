@@ -114,15 +114,15 @@ extension StripeForms {
         return StripeRegistrationInput(name: values[StripeEuFormField.name.rawValue], phone: values[StripeEuFormField.phone.rawValue]!)
     }
 
-    func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput {
-        let wanted = Self.euIdentityFields(fields, country: country)
+    func euIdentity(fields: [String], country: String, address: StripeEuAddressInput? = nil) async throws -> StripeEuIdentityInput {
+        let wanted = Self.euIdentityFields(fields, country: country, address: address)
         guard !wanted.isEmpty else { throw StripeNativeError.invalidResponse }
         var rows = wanted.map(Self.row)
-        if let index = wanted.firstIndex(of: .line1) {
+        if let index = wanted.firstIndex(where: { $0 == .line1 || $0 == .state || $0 == .county }) {
             let name = Locale.current.localizedString(forRegionCode: country) ?? country
             rows.insert(StripeEuFormViewController.Row(key: "country", label: "Country of residence", kind: .fixed(name)), at: index)
         }
-        return Self.euIdentity(try await euCollect(rows, title: "Verify your identity"), country: country)
+        return Self.euIdentity(try await euCollect(rows, title: "Verify your identity"), country: country, address: address)
     }
 
     func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission {
@@ -131,8 +131,9 @@ extension StripeForms {
         return StripeIdentifierSubmission(values: try await euCollect(form.rows, choices: form.choices, title: "Confirm your ID numbers"))
     }
 
-    /// An empty list asks for every EU field. The EU form never asks for an ID number.
-    static func euIdentityFields(_ fields: [String], country: String) -> [StripeEuFormField] {
+    /// An empty list asks for every EU field. The EU form never asks for an ID number, and with a known
+    /// address only for its state.
+    static func euIdentityFields(_ fields: [String], country: String, address: StripeEuAddressInput? = nil) -> [StripeEuFormField] {
         let all = fields.isEmpty
         var wanted: [StripeEuFormField] = []
         let named: [(String, StripeEuFormField)] = [("FIRST_NAME", .firstName), ("LAST_NAME", .lastName), ("DATE_OF_BIRTH", .birthday),
@@ -140,19 +141,23 @@ extension StripeForms {
                                                     ("BIRTH_CITY", .birthCity)]
         for (name, field) in named where all || fields.contains(name) { wanted.append(field) }
         if all || fields.contains(where: { $0.hasPrefix("ADDRESS_") }) {
-            wanted += [.line1, .line2, .city, country == "IE" ? .county : .state, .postalCode]
+            let state: StripeEuFormField = country == "IE" ? .county : .state
+            wanted += address == nil ? [.line1, .line2, .city, state, .postalCode] : [state]
         }
         return wanted
     }
 
-    static func euIdentity(_ values: [String: String], country: String) -> StripeEuIdentityInput {
+    static func euIdentity(_ values: [String: String], country: String, address: StripeEuAddressInput? = nil) -> StripeEuIdentityInput {
         func value(_ field: StripeEuFormField) -> String? { values[field.rawValue].flatMap { $0.isEmpty ? nil : $0 } }
         var input = StripeEuIdentityInput()
         input.firstName = value(.firstName); input.lastName = value(.lastName)
         if let birthday = value(.birthday).flatMap(StripeFormField.birthDate) {
             input.birthDay = birthday.day; input.birthMonth = birthday.month; input.birthYear = birthday.year
         }
-        if let line1 = value(.line1), let city = value(.city), let postalCode = value(.postalCode) {
+        if let address, let state = value(.county) ?? value(.state) {
+            input.address = StripeEuAddressInput(line1: address.line1, line2: address.line2, city: address.city, state: state,
+                                                 postalCode: address.postalCode, country: country)
+        } else if let line1 = value(.line1), let city = value(.city), let postalCode = value(.postalCode) {
             input.address = StripeEuAddressInput(line1: line1, line2: value(.line2), city: city, state: value(.county) ?? value(.state),
                                                  postalCode: postalCode, country: country)
         }
