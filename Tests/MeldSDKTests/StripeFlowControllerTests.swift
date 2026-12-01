@@ -1449,6 +1449,36 @@ final class StripeFlowControllerTests: XCTestCase {
         await h.flow.close()
     }
 
+    func testAnIrishPrefilledAddressIsKeptAndOnlyItsCountyIsAsked() async throws {
+        let h = try FlowHarness(eu: true, euCountry: "IE")
+        let prefill: [String: Any] = ["email": "buyer@example.test", "identity": [
+            "firstName": "Ada", "lastName": "Lovelace", "dateOfBirth": "1990-03-15", "nationalities": ["IE"], "birthCity": "Cork",
+            "birthCountry": "IE", "address": ["line1": "1 Grafton St", "city": "Dublin", "postalCode": "D02 X285", "country": "IE"]]]
+        h.client.responses = [FlowHarness.bootstrap(prefill: prefill)] + Array(FlowHarness.bootstrap.dropFirst()) +
+            [FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC")] + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.forms.euIdentityRequests, [["ADDRESS_STATE"]])
+        XCTAssertEqual(h.forms.euIdentityAddresses.map { $0?.line1 }, ["1 Grafton St"])
+        let attached = try XCTUnwrap(h.driver.euAttached.first)
+        XCTAssertEqual(attached.firstName, "Ada"); XCTAssertEqual(attached.birthCity, "Cork")
+        let address = try XCTUnwrap(attached.address)
+        XCTAssertEqual([address.line1, address.city, address.postalCode, address.country], ["1 Grafton St", "Dublin", "D02 X285", "IE"])
+        XCTAssertEqual(address.state, "Typed")
+        await h.flow.close()
+
+        let typed = try FlowHarness(eu: true, euCountry: "IE")
+        typed.client.responses = FlowHarness.eu() + [FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC",
+            missing: ["ADDRESS_LINE_1", "ADDRESS_STATE"])] + FlowHarness.paid
+        let typedOutcome = try await typed.flow.run()
+        XCTAssertEqual(typedOutcome, .submitted)
+        XCTAssertEqual(typed.forms.euIdentityAddresses.count, 1)
+        XCTAssertNil(typed.forms.euIdentityAddresses[0], "without a prefilled address the whole address is asked")
+        XCTAssertEqual(typed.driver.euAttached.first?.address?.line1, "Typed 1")
+        XCTAssertEqual(typed.driver.euAttached.first?.address?.state, "Typed")
+        await typed.flow.close()
+    }
+
     func testAnEuAttachStripeIsStillCheckingWaitsAndThenEndsAsPending() async throws {
         let h = try FlowHarness(eu: true)
         let checking = FlowHarness.customer("NOT_STARTED", next: "SDK_COLLECT_KYC", missing: ["BIRTH_CITY"])
@@ -1729,10 +1759,10 @@ private final class FlowHarness {
     let lifetime = StripeFlowLifetime(), factory = FlowCounter(), wallet = FlowWallet()
     let store: FlowStore
     let flow: StripeFlowController
-    init(applePay: Bool = false, registration: Bool = false, eu: Bool = false, store: FlowStore = FlowStore(),
+    init(applePay: Bool = false, registration: Bool = false, eu: Bool = false, euCountry: String = "DE", store: FlowStore = FlowStore(),
          wire: URLSessionConfiguration? = nil) throws {
         self.store = store
-        let order = try Self.order(applePay: applePay, registration: registration, eu: eu)
+        let order = try Self.order(applePay: applePay, registration: registration, eu: eu, euCountry: euCountry)
         let counter = factory, driver = driver, wallet = wallet
         let request = applePay ? try order.paymentRequest() : nil
         let transport: PaymentActionSending
@@ -1789,7 +1819,7 @@ private final class FlowHarness {
         if secret { sdk["clientSecret"] = "cos_synthetic_secret" }
         return .success(["version": 1, "status": status, "nextStep": next, "sdk": sdk])
     }
-    static func order(applePay: Bool = false, registration: Bool = false, eu: Bool = false) throws -> StripeNativeOrder {
+    static func order(applePay: Bool = false, registration: Bool = false, eu: Bool = false, euCountry: String = "DE") throws -> StripeNativeOrder {
         var json: [String: Any] = ["id": "synthetic-order", "paymentMethodType": applePay ? "APPLE_PAY" : "CREDIT_DEBIT_CARD",
             "headlessPresentation": ["surface": "NATIVE_SDK", "protocol": "STRIPE_CRYPTO_ONRAMP", "version": 1],
             "payload": ["serviceProvider": "TEST_PROVIDER", "sourceAmount": 20, "sourceCurrencyCode": "USD", "countryCode": "US", "destinationWalletAddress": "wallet-synthetic"],
@@ -1798,7 +1828,7 @@ private final class FlowHarness {
                 "operations": ["READ_SUBMISSION", "READ_CUSTOMER_STATUS", "READ_LIMITS", "COMPLETE_CUSTOMER_LINK", "CREATE_CUSTOMER_AUTH_TOKEN", "PREPARE_CUSTOMER_AUTHORIZATION", "CREATE_PAYMENT_SESSION", "CONFIRM_PAYMENT", "REFRESH_QUOTE"].enumerated().map { ["operation": $0.element, "idempotencyKeyRequired": $0.offset >= 3] as [String: Any] }]]
         if eu {
             json["headlessPresentation"] = ["surface": "NATIVE_SDK", "protocol": "STRIPE_CRYPTO_ONRAMP", "version": 2]
-            json["payload"] = (json["payload"] as! [String: Any]).merging(["sourceCurrencyCode": "EUR", "countryCode": "DE"]) { $1 }
+            json["payload"] = (json["payload"] as! [String: Any]).merging(["sourceCurrencyCode": "EUR", "countryCode": euCountry]) { $1 }
         }
         if registration {
             var details = json["paymentMethodResponseDetails"] as! [String: Any]
@@ -1902,19 +1932,21 @@ private final class FlowForms: StripeFlowPresenting {
     }
     func address() async throws -> StripeAddressInput { calls.append("address"); return StripeAddressInput(line1: "Synthetic", line2: nil, city: "Synthetic", state: "CA", postalCode: "00000", country: "US") }
     var euIdentityRequests: [[String]] = []
+    var euIdentityAddresses: [StripeEuAddressInput?] = []
     var identifierRequests: [StripeIdentifierRequirements] = []
     func euRegistration() async throws -> StripeRegistrationInput {
         calls.append("euRegistration"); return StripeRegistrationInput(name: "Ada Lovelace", phone: "+4915112345678")
     }
-    func euIdentity(fields: [String], country: String) async throws -> StripeEuIdentityInput {
-        calls.append("euIdentity"); euIdentityRequests.append(fields)
+    func euIdentity(fields: [String], country: String, address: StripeEuAddressInput?) async throws -> StripeEuIdentityInput {
+        calls.append("euIdentity"); euIdentityRequests.append(fields); euIdentityAddresses.append(address)
         let typed: [String: [String: String]] = ["FIRST_NAME": ["firstName": "Typed"], "LAST_NAME": ["lastName": "Typed"],
             "DATE_OF_BIRTH": ["birthday": "1990-03-15"], "NATIONALITIES": ["nationalities": "DE"], "BIRTH_CITY": ["birthCity": "Berlin"],
-            "BIRTH_COUNTRY": ["birthCountry": "DE"], "ADDRESS": ["line1": "Typed 1", "city": "Berlin", "postalCode": "10117"]]
+            "BIRTH_COUNTRY": ["birthCountry": "DE"],
+            "ADDRESS": ["line1": "Typed 1", "city": "Berlin", "postalCode": "10117"].merging(country == "IE" ? ["county": "Typed"] : [:]) { $1 }]
         let values = fields.reduce(into: [String: String]()) { values, field in
             values.merge(typed[field.hasPrefix("ADDRESS_") ? "ADDRESS" : field] ?? [:]) { $1 }
         }
-        return StripeForms.euIdentity(values, country: country)
+        return StripeForms.euIdentity(values, country: country, address: address)
     }
     func identifiers(_ requirements: StripeIdentifierRequirements) async throws -> StripeIdentifierSubmission {
         calls.append("identifiers"); identifierRequests.append(requirements)
