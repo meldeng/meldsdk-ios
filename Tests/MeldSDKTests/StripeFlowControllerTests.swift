@@ -13,6 +13,7 @@ final class StripeFlowControllerTests: XCTestCase {
         XCTAssertEqual(outcome, .pending)
         XCTAssertEqual(h.driver.calls, ["hasAccount", "register", "authorize", "confirmIdentity", "registerWallet", "collectPayment", "createPaymentToken", "checkout"])
         XCTAssertEqual(h.forms.calls, ["email", "registration"])
+        XCTAssertEqual(h.driver.countries, ["US"])
         XCTAssertEqual(h.forms.handOffs, 4, "every provider screen first clears the forms")
         XCTAssertTrue(h.store.value.submissionStarted)
         XCTAssertEqual(h.driver.collectedRequest?.merchantIdentifier, "merchant.example.stripe")
@@ -45,6 +46,7 @@ final class StripeFlowControllerTests: XCTestCase {
         XCTAssertEqual(outcome, .submitted)
         XCTAssertTrue(h.forms.calls.isEmpty)
         XCTAssertEqual(h.driver.registrations, ["Ada Lovelace +14155550123"])
+        XCTAssertEqual(h.driver.countries, ["US"])
         await h.flow.close()
     }
 
@@ -59,6 +61,7 @@ final class StripeFlowControllerTests: XCTestCase {
         XCTAssertEqual(outcome, .submitted)
         XCTAssertEqual(h.forms.calls, ["registration"])
         XCTAssertEqual(h.driver.registrations, ["- +14155550123", "- +12025550123"])
+        XCTAssertEqual(h.driver.countries, ["US", "US"])
         await h.flow.close()
     }
 
@@ -1568,6 +1571,7 @@ private final class FlowDriver: StripeSdkDriving {
     var calls: [String] = []
     var emails: [String] = []
     var registrations: [String] = []
+    var countries: [String] = []
     var failRegistrations = 0
     var attached: [StripeIdentityInput] = []
     var hasAccountResult = true, failAuthentication = false, updateAddress = false, cancelCollection = false
@@ -1582,7 +1586,7 @@ private final class FlowDriver: StripeSdkDriving {
         calls.append("hasAccount"); emails.append(email); onHasAccount?(); return hasAccountResult
     }
     func register(email: String, name: String?, phone: String, country: String) async throws {
-        calls.append("register"); emails.append(email); registrations.append("\(name ?? "-") \(phone)")
+        calls.append("register"); emails.append(email); registrations.append("\(name ?? "-") \(phone)"); countries.append(country)
         if failRegistrations > 0 { failRegistrations -= 1; throw StripeNativeError.invalidResponse }
     }
     func authorize(intent: String, from presenter: UIViewController) async throws -> String { calls.append("authorize"); return "crc_synthetic" }
