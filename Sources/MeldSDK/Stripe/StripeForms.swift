@@ -212,29 +212,38 @@ final class StripeForms: StripeFlowPresenting {
     }
 }
 
+/// The sheet both form screens build on: a scrolling stack of rows, a Continue button that turns busy, and Cancel.
 @MainActor
-private final class StripeFormViewController: UIViewController, UITextFieldDelegate, StripeFormScreen {
-    private let fields: [StripeFormField]
-    private var inputs: [StripeFormField: UITextField] = [:]
-    private let errorLabel = UILabel()
+class StripeSheetViewController: UIViewController, StripeFormScreen {
+    let stack = UIStackView()
+    let errorLabel = UILabel()
     private let button = UIButton(configuration: .filled())
-    private var continuation: CheckedContinuation<[StripeFormField: String], Error>?
-    private var early: Result<[StripeFormField: String], Error>?
-    private var answered = false
+    private var continuation: CheckedContinuation<[String: String], Error>?
+    private var early: Result<[String: String], Error>?
+    private(set) var answered = false
     private var busy = false
     private let onBusyCancel: () -> Void
 
-    init(fields: [StripeFormField], title: String, onBusyCancel: @escaping () -> Void) {
-        self.fields = fields; self.onBusyCancel = onBusyCancel
+    init(title: String, onBusyCancel: @escaping () -> Void) {
+        self.onBusyCancel = onBusyCancel
         super.init(nibName: nil, bundle: nil); self.title = title
     }
+    required init?(coder: NSCoder) { nil }
 
-    /// The customer's answer, once. Installed right after presentation, before any input can arrive.
-    func values() async throws -> [StripeFormField: String] {
+    /// The customer's answer, once, keyed by row. Installed right after presentation, before any input can arrive.
+    func answer() async throws -> [String: String] {
         if let early { return try early.get() }
         return try await withCheckedThrowingContinuation { continuation = $0 }
     }
-    required init?(coder: NSCoder) { nil }
+
+    /// Adds the rows to `stack`, above the error label.
+    func addRows() {}
+    /// Controls that stop taking input while the sheet is busy.
+    var controls: [UIControl] { [] }
+    /// The checked values by row, or nil once `reject` has shown what to fix.
+    func entries() -> [String: String]? { nil }
+    /// Forgets what the customer entered once the sheet has answered.
+    func clear() {}
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -243,7 +252,7 @@ private final class StripeFormViewController: UIViewController, UITextFieldDeleg
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
         let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
-        let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = false
         var configuration = button.configuration ?? .filled()
         configuration.title = "Continue"; configuration.cornerStyle = .large
         configuration.buttonSize = .large; configuration.imagePadding = 8
@@ -264,6 +273,72 @@ private final class StripeFormViewController: UIViewController, UITextFieldDeleg
             button.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
         ])
+        addRows()
+        errorLabel.textColor = .systemRed; errorLabel.numberOfLines = 0; errorLabel.font = .preferredFont(forTextStyle: .footnote)
+        stack.addArrangedSubview(errorLabel)
+    }
+
+    /// The button keeps the customer's place while Meld and the provider work, instead of an empty screen.
+    func showBusy(_ message: String?) {
+        var configuration = button.configuration ?? .filled()
+        configuration.showsActivityIndicator = true
+        configuration.title = message ?? "Continue"
+        button.configuration = configuration
+        button.isUserInteractionEnabled = false
+        busy = true
+        controls.forEach { $0.isEnabled = false }
+        UIAccessibility.post(notification: .announcement, argument: message ?? "Working")
+    }
+
+    @objc func cancel() {
+        if !answered { finish(.failure(StripeNativeError.cancelled)) } else if busy { onBusyCancel() }
+    }
+
+    /// Teardown: ends a pending answer without asking the session to cancel.
+    func abandon() { if !answered { finish(.failure(StripeNativeError.cancelled)) } }
+
+    func reject(_ message: String, focus: UIResponder?) {
+        errorLabel.text = message
+        focus?.becomeFirstResponder()
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
+    @objc func submit() {
+        guard !answered, let values = entries() else { return }
+        errorLabel.text = nil
+        view.endEditing(true)
+        showBusy(nil)
+        finish(.success(values))
+    }
+
+    private func finish(_ result: Result<[String: String], Error>) {
+        guard !answered else { return }
+        answered = true
+        clear()
+        guard let continuation else { early = result; return }
+        self.continuation = nil
+        continuation.resume(with: result)
+    }
+}
+
+@MainActor
+private final class StripeFormViewController: StripeSheetViewController, UITextFieldDelegate {
+    private let fields: [StripeFormField]
+    private var inputs: [StripeFormField: UITextField] = [:]
+
+    init(fields: [StripeFormField], title: String, onBusyCancel: @escaping () -> Void) {
+        self.fields = fields
+        super.init(title: title, onBusyCancel: onBusyCancel)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func values() async throws -> [StripeFormField: String] {
+        Dictionary(uniqueKeysWithValues: try await answer().compactMap { key, value in StripeFormField(rawValue: key).map { ($0, value) } })
+    }
+
+    override var controls: [UIControl] { Array(inputs.values) }
+
+    override func addRows() {
         for (index, field) in fields.enumerated() {
             let label = UILabel(); label.text = field.label; label.font = .preferredFont(forTextStyle: .footnote)
             label.textColor = .secondaryLabel; label.adjustsFontForContentSizeCategory = true; label.numberOfLines = 0
@@ -291,8 +366,6 @@ private final class StripeFormViewController: UIViewController, UITextFieldDeleg
             inputs[field] = input; stack.addArrangedSubview(label); stack.addArrangedSubview(input)
             stack.setCustomSpacing(16, after: input)
         }
-        errorLabel.textColor = .systemRed; errorLabel.numberOfLines = 0; errorLabel.font = .preferredFont(forTextStyle: .footnote)
-        stack.addArrangedSubview(errorLabel)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -306,50 +379,18 @@ private final class StripeFormViewController: UIViewController, UITextFieldDeleg
         return true
     }
 
-    /// The button keeps the customer's place while Meld and the provider work, instead of an empty screen.
-    func showBusy(_ message: String? = nil) {
-        var configuration = button.configuration ?? .filled()
-        configuration.showsActivityIndicator = true
-        configuration.title = message ?? "Continue"
-        button.configuration = configuration
-        button.isUserInteractionEnabled = false
-        busy = true
-        inputs.values.forEach { $0.isEnabled = false }
-        UIAccessibility.post(notification: .announcement, argument: message ?? "Working")
-    }
-
-    @objc func cancel() {
-        if !answered { finish(.failure(StripeNativeError.cancelled)) } else if busy { onBusyCancel() }
-    }
-
-    /// Teardown: ends a pending answer without asking the session to cancel.
-    func abandon() { if !answered { finish(.failure(StripeNativeError.cancelled)) } }
-
-    @objc private func submit() {
-        guard !answered else { return }
-        var values: [StripeFormField: String] = [:]
+    override func entries() -> [String: String]? {
+        var values: [String: String] = [:]
         for field in fields {
             let value = field.normalized(inputs[field]?.text ?? "")
             guard field.valid(value) else {
-                errorLabel.text = "Check your \(field.label.lowercased())."
-                inputs[field]?.becomeFirstResponder()
-                UIAccessibility.post(notification: .announcement, argument: errorLabel.text)
-                return
+                reject("Check your \(field.label.lowercased()).", focus: inputs[field])
+                return nil
             }
-            values[field] = value
+            values[field.rawValue] = value
         }
-        errorLabel.text = nil
-        view.endEditing(true)
-        showBusy()
-        finish(.success(values))
+        return values
     }
 
-    private func finish(_ result: Result<[StripeFormField: String], Error>) {
-        guard !answered else { return }
-        answered = true
-        inputs.values.forEach { $0.text = nil }
-        guard let continuation else { early = result; return }
-        self.continuation = nil
-        continuation.resume(with: result)
-    }
+    override func clear() { inputs.values.forEach { $0.text = nil } }
 }
