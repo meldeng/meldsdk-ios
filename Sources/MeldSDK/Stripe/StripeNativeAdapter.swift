@@ -6,7 +6,7 @@ struct StripeNativeAdapter: MeldAdapter {
     let capabilities = MeldCapabilities(embeddable: false, surface: "native-sdk", requiresUserGesture: true)
     let presentations = ["APPLE_PAY", "CREDIT_DEBIT_CARD"].map {
         MeldAdapterPresentation($0, "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP")
-    }
+    } + [MeldAdapterPresentation("CREDIT_DEBIT_CARD", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP", version: 2)]
 
     func acceptsDeclaredOrder(_ order: MeldOrder) -> Bool { (try? StripeNativeOrder(order, environment: Meld.environment)) != nil }
     func matches(_ order: MeldOrder) -> Bool { false }

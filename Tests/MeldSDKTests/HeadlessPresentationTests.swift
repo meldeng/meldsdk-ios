@@ -51,9 +51,43 @@ final class HeadlessPresentationTests: XCTestCase {
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "EMBEDDED_WIDGET", "UPHOLD_WIDGET"),
             MeldAdapterPresentation("APPLE_PAY", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP"),
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP"),
+            MeldAdapterPresentation("CREDIT_DEBIT_CARD", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP", version: 2),
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "VENDOR_SDK", "COINME_VAULT"),
         ]
         XCTAssertEqual(Set(Meld.adapters.flatMap(\.presentations)), catalog)
+    }
+
+    func testStripeVersionTwoIsPresentableForAnEuCardOrderOnly() throws {
+        let stripe = { (version: Int) in self.descriptor("NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP", version: version) }
+        let cardV2 = try XCTUnwrap(MeldHeadlessPresentation.decode(stripe(2)))
+        XCTAssertEqual(Meld.capabilities(for: cardV2, paymentMethodType: "CREDIT_DEBIT_CARD").surface, "native-sdk")
+        XCTAssertEqual(Meld.capabilities(for: cardV2, paymentMethodType: "APPLE_PAY").surface, "unsupported")
+        let cardV3 = try XCTUnwrap(MeldHeadlessPresentation.decode(stripe(3)))
+        XCTAssertEqual(Meld.capabilities(for: cardV3, paymentMethodType: "CREDIT_DEBIT_CARD").surface, "unsupported")
+
+        func stripeOrder(version: Int, currency: String, country: String) throws -> MeldOrder {
+            let json: [String: Any] = [
+                "id": "test-order", "paymentMethodType": "CREDIT_DEBIT_CARD", "headlessPresentation": stripe(version),
+                "payload": ["serviceProvider": "STRIPE", "sourceAmount": 20, "sourceCurrencyCode": currency, "countryCode": country,
+                            "destinationWalletAddress": "wallet-synthetic"],
+                "paymentMethodResponseDetails": ["sdkBootstrapType": "STRIPE_CRYPTO_ONRAMP", "providerIntentId": "lai_synthetic",
+                                                 "sdkFlow": "AUTHORIZE", "sdkEnvironment": "SANDBOX", "expiresAtEpochSeconds": 1_900_000_000,
+                                                 "continuationToken": "synthetic-bearer",
+                                                 "clientConfiguration": ["publicKey": "pk_test_synthetic", "walletNetwork": "ethereum"]],
+                "paymentActions": ["version": 1, "endpoint": "/crypto/order/headless/onramp/STRIPE/test-order/actions",
+                                   "bearerTokenPointer": "/paymentMethodResponseDetails/continuationToken",
+                                   "operations": ["READ_SUBMISSION", "READ_CUSTOMER_STATUS", "READ_LIMITS", "COMPLETE_CUSTOMER_LINK",
+                                                  "CREATE_CUSTOMER_AUTH_TOKEN", "PREPARE_CUSTOMER_AUTHORIZATION", "CREATE_PAYMENT_SESSION",
+                                                  "CONFIRM_PAYMENT", "REFRESH_QUOTE"].enumerated().map {
+                                                      ["operation": $0.element, "idempotencyKeyRequired": $0.offset >= 3] as [String: Any]
+                                                  }],
+            ]
+            return try MeldOrder.from(jsonData: JSONSerialization.data(withJSONObject: json))
+        }
+        XCTAssertTrue(Meld.adapter(for: try stripeOrder(version: 2, currency: "EUR", country: "DE")) is StripeNativeAdapter)
+        XCTAssertTrue(Meld.adapter(for: try stripeOrder(version: 1, currency: "USD", country: "US")) is StripeNativeAdapter)
+        try assertUnsupported(stripeOrder(version: 1, currency: "EUR", country: "DE"))
+        try assertUnsupported(stripeOrder(version: 2, currency: "USD", country: "US"))
     }
 
     func testBanxaProtocolDoesNotNeedProviderNameOrRegistryPrecedence() throws {
