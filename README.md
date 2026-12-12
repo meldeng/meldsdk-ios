@@ -11,7 +11,7 @@ entirely on the provider's PCI surface.
 
 **Implemented surfaces:** Mercuryo and Uphold card widgets, Banxa card and Apple Pay,
 Mercuryo native Apple Pay, Coinbase-hosted Apple Pay, the Stripe crypto onramp (Apple Pay and
-card), and Coinme card. Use the returned capabilities to check whether this SDK build can present a
+card), and Polygon (formerly Coinme) card. Use the returned capabilities to check whether this SDK build can present a
 particular order.
 
 > **Building in React Native?** You don't use this Swift API directly — use the
@@ -603,9 +603,11 @@ Time the sheet holds your app inactive does not count toward the 180 s. After
 then, the SDK keeps the page running until the provider reports its polling outcome or 60 s pass.
 That outcome is logged, not delivered, so unmounting on `onPaymentSubmitted` is safe.
 
-### Coinme card
+### Polygon (formerly Coinme) card
 
-A `COINME_VAULT` order (`VENDOR_SDK / COINME_VAULT / 1`, `CREDIT_DEBIT_CARD`) runs Coinme's checkout in a
+Coinme, Inc. is now Polygon Labs Payments. The API values stay `COINME`.
+
+A `COINME_VAULT` order (`VENDOR_SDK / COINME_VAULT / 1`, `CREDIT_DEBIT_CARD`) runs Polygon's checkout in a
 WKWebView inside the view you pass as `into:`, the way Banxa's card checkout runs: the bundled Meld web
 SDK shows the customer's saved Coinme cards and "Use a new card", Coinme's secure card fields (VGS
 iframes, so card data never reaches this SDK or your app) and Coinme's Risk session. No Coinme library is

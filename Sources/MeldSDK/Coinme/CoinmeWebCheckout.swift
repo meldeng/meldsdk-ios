@@ -43,7 +43,7 @@ final class CoinmeWebCheckout: MeldProviderSession {
     func present(into host: UIView) throws -> MeldProviderSession {
         guard let orderData = try? JSONSerialization.data(withJSONObject: order),
               let orderJson = String(data: orderData, encoding: .utf8)
-        else { throw MeldMountError.unsupported("Coinme order could not be encoded for the checkout page.") }
+        else { throw MeldMountError.unsupported("Polygon order could not be encoded for the checkout page.") }
         let html = Self.bootstrapHtml(bundleJs: try Self.loadBundle(), orderJson: orderJson, environment: environment.rawValue)
         let session = WebViewHost(
             url: URL(string: "https://" + Self.pageHost)!,
@@ -181,7 +181,7 @@ final class CoinmeWebCheckout: MeldProviderSession {
         case "error":
             return [.error(MeldError(orderId: orderId,
                                      code: message["code"] as? String ?? MeldErrorCode.presentationFailed,
-                                     message: message["message"] as? String ?? "Coinme checkout error",
+                                     message: message["message"] as? String ?? "Polygon checkout error",
                                      detail: message["detail"] as? String,
                                      recoverable: message["recoverable"] as? Bool ?? false))]
         default:
