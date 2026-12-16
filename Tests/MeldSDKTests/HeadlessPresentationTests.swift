@@ -111,7 +111,7 @@ final class HeadlessPresentationTests: XCTestCase {
         try assertUnsupported(order(method: "CREDIT_DEBIT_CARD",
                                     presentation: descriptor("EMBEDDED_WIDGET", "BANXA_CHECKOUT"),
                                     details: ["renderMode": "IFRAME", "sdkSessionToken": "test-primer-token"]))
-        // A Banxa-shaped payload declared as Coinme is not presented, and is never handed to Banxa.
+        // A Banxa-shaped payload declared as Polygon is not presented, and is never handed to Banxa.
         try assertUnsupported(order(method: "CREDIT_DEBIT_CARD",
                                     presentation: descriptor("VENDOR_SDK", "COINME_VAULT"),
                                     details: ["renderMode": "IFRAME", "sdkSessionToken": "test-primer-token"]))

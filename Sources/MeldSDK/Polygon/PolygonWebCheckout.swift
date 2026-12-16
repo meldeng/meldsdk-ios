@@ -2,21 +2,21 @@ import CryptoKit
 import Foundation
 import UIKit
 
-/// Runs the Meld web SDK's Coinme flow in the shared `WebViewHost`, as Banxa's web checkout runs: the
-/// saved-card picker, Coinme's Vault fields and Risk session, the duplicate-card fallback and the wait
+/// Runs the Meld web SDK's Polygon flow in the shared `WebViewHost`, as Banxa's web checkout runs: the
+/// saved-card picker, Polygon's Vault fields and Risk session, the duplicate-card fallback and the wait
 /// for card verification all live in the vendored bundle. The page sends each payment action over the
 /// bridge; it goes from here to the order's own endpoint with the order's bearer, and the raw response
 /// goes back for the web SDK to decode.
-final class CoinmeWebCheckout: MeldProviderSession {
+final class PolygonWebCheckout: MeldProviderSession {
     static let bundleResource = "meld-web-sdk.bundle"
 
-    // SHA-256 of the vendored Meld web SDK bundle (meldsdk `node sdk/build.js`, with Coinme's Vault 1.2.0
+    // SHA-256 of the vendored Meld web SDK bundle (meldsdk `node sdk/build.js`, with Polygon's Vault 1.2.0
     // and Risk 1.1.1 web SDKs). Update deliberately when the bundle is revved; drift fails the mount
     // rather than silently running other checkout code.
     static let expectedBundleSha256 = "a56b784d20cc7540c486e7a98013d64cf26d91ff3e4aa7d5e2f74a7161223db8"
 
-    /// The origin the bootstrap page claims; nothing is served or fetched from it. Ours, not Coinme's or
-    /// VGS's, so Coinme's secure card fields stay cross-origin to the page and its bridge script.
+    /// The origin the bootstrap page claims; nothing is served or fetched from it. Ours, not Polygon's or
+    /// VGS's, so Polygon's secure card fields stay cross-origin to the page and its bridge script.
     static let pageHost = "coinme-checkout.sdk.meld.io"
 
     struct ActionRequest {
@@ -25,19 +25,19 @@ final class CoinmeWebCheckout: MeldProviderSession {
         let key: UUID?
     }
 
-    private let coinme: CoinmeCardOrder
+    private let polygon: PolygonCardOrder
     private let order: [String: Any]
     private let environment: MeldEnvironment
     private let handlers: MeldEventHandlers
     private let client: PaymentActionClient
     private var page: WebViewHost?
 
-    init(coinme: CoinmeCardOrder, order: [String: Any], environment: MeldEnvironment, handlers: MeldEventHandlers) {
-        self.coinme = coinme
+    init(polygon: PolygonCardOrder, order: [String: Any], environment: MeldEnvironment, handlers: MeldEventHandlers) {
+        self.polygon = polygon
         self.order = order
         self.environment = environment
         self.handlers = handlers
-        client = PaymentActionClient(descriptor: coinme.actions)
+        client = PaymentActionClient(descriptor: polygon.actions)
     }
 
     func present(into host: UIView) throws -> MeldProviderSession {
@@ -47,7 +47,7 @@ final class CoinmeWebCheckout: MeldProviderSession {
         let html = Self.bootstrapHtml(bundleJs: try Self.loadBundle(), orderJson: orderJson, environment: environment.rawValue)
         let session = WebViewHost(
             url: URL(string: "https://" + Self.pageHost)!,
-            orderId: coinme.id,
+            orderId: polygon.id,
             handlers: handlers,
             htmlContent: html,
             // Pinned so an action's response is only ever evaluated in this page.
@@ -73,11 +73,11 @@ final class CoinmeWebCheckout: MeldProviderSession {
 
     private func pageTerminated() {
         unmount()
-        handlers.sessionEnded?(coinme.id)
+        handlers.sessionEnded?(polygon.id)
     }
 
     private func interpret(_ message: [String: Any]) -> [MeldEvent] {
-        guard message["type"] as? String == "action" else { return Self.events(message, orderId: coinme.id) }
+        guard message["type"] as? String == "action" else { return Self.events(message, orderId: polygon.id) }
         guard let id = message["id"] as? String else { return [] }
         guard let request = Self.actionRequest(message) else {
             reply(id, nil)
@@ -122,8 +122,8 @@ final class CoinmeWebCheckout: MeldProviderSession {
         <style>html,body{margin:0;padding:0;background:#fff;
         font:15px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
         /* The WebView is edge-to-edge inside the host view, so the page owns its own gutter. */
-        #meld-coinme{box-sizing:border-box;width:100%;padding:16px}</style>
-        </head><body><div id="meld-coinme"></div>
+        #meld-polygon{box-sizing:border-box;width:100%;padding:16px}</style>
+        </head><body><div id="meld-polygon"></div>
         <script>if(window.crypto&&!crypto.randomUUID){crypto.randomUUID=function(){var b=crypto.getRandomValues(new Uint8Array(16)),h='';b[6]=b[6]&15|64;b[8]=b[8]&63|128;for(var i=0;i<16;i++){h+=(b[i]+256).toString(16).slice(1);if(i==3||i==5||i==7||i==9)h+='-';}return h;};}</script>
         <script>\(safeBundle)</script>
         <script>
@@ -153,7 +153,7 @@ final class CoinmeWebCheckout: MeldProviderSession {
                 post({type:'action', id:id, headers:request.headers, body:request.body});
               });
             });
-            M.mount(\(safeOrder), document.getElementById('meld-coinme'), {
+            M.mount(\(safeOrder), document.getElementById('meld-polygon'), {
               onReady: function(){ post({type:'ready'}); },
               onPaymentSubmitted: function(){ post({type:'submitted'}); },
               onCancel: function(){ post({type:'cancel'}); },
@@ -174,7 +174,7 @@ final class CoinmeWebCheckout: MeldProviderSession {
         case "ready":
             return [.ready]
         case "submitted":
-            // UX hint only: settlement is confirmed server-side from Coinme's webhook.
+            // UX hint only: settlement is confirmed server-side from Polygon's webhook.
             return [.paymentSubmitted]
         case "cancel":
             return [.cancel]

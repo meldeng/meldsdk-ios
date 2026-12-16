@@ -1,14 +1,14 @@
 import Foundation
 
-enum CoinmeCardError: Error { case invalidOrder }
+enum PolygonCardError: Error { case invalidOrder }
 
 /// Validated `VENDOR_SDK / COINME_VAULT / 1` card order. Descriptions never expose tokens or customer ids.
-struct CoinmeCardOrder: CustomStringConvertible {
+struct PolygonCardOrder: CustomStringConvertible {
     let id: String
-    /// Coinme `live`; otherwise its `sandbox`.
+    /// Polygon `live`; otherwise its `sandbox`.
     let live: Bool
     let actions: PaymentActionDescriptor
-    var description: String { "CoinmeCardOrder[REDACTED]" }
+    var description: String { "PolygonCardOrder[REDACTED]" }
 
     static let operations = ["CREATE_CUSTOMER_AUTH_TOKEN": true, "CREATE_PAYMENT_SESSION": true]
 
@@ -21,14 +21,14 @@ struct CoinmeCardOrder: CustomStringConvertible {
               Self.token(details["sdkSessionToken"]) != nil,
               let data = details["sdkSessionData"] as? [String: Any],
               ["customerId", "paymentProviderId", "riskClientId", "riskPartnerId"].allSatisfy({ Self.token(data[$0]) != nil }),
-              let coinmeEnvironment = data["environment"] as? String, ["sandbox", "live"].contains(coinmeEnvironment),
-              (environment == .production) == (coinmeEnvironment == "live"),
+              let polygonEnvironment = data["environment"] as? String, ["sandbox", "live"].contains(polygonEnvironment),
+              (environment == .production) == (polygonEnvironment == "live"),
               data["savedCards"] == nil || data["savedCards"] is [Any]
-        else { throw CoinmeCardError.invalidOrder }
+        else { throw PolygonCardError.invalidOrder }
         let actions = try PaymentActionDescriptor(order: order, environment: environment)
-        guard Self.operations.allSatisfy({ actions.operations[$0.key] == $0.value }) else { throw CoinmeCardError.invalidOrder }
+        guard Self.operations.allSatisfy({ actions.operations[$0.key] == $0.value }) else { throw PolygonCardError.invalidOrder }
         self.id = id
-        live = coinmeEnvironment == "live"
+        live = polygonEnvironment == "live"
         self.actions = actions
     }
 

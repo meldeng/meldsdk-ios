@@ -261,7 +261,7 @@ configured for.
 
 `result.providers` lists each provider's status, `eligible` and the requirements still open.
 Each open requirement carries Meld's `reason` when there is one and, on a share the provider refused, its
-`errorCodes` (such as Coinme's `PHONE_VERIFICATION_REQUIRED`; nil when there are none). The SDK does not act
+`errorCodes` (such as Polygon's `PHONE_VERIFICATION_REQUIRED`; nil when there are none). The SDK does not act
 on them.
 `result.continuation` lists the steps a provider declares to run inside `Meld.mount(order)` after you create
 the order; today only Stripe's identity check. `READY` does not mean there are none. Mercuryo's widget and
@@ -609,10 +609,10 @@ Coinme, Inc. is now Polygon Labs Payments. The API values stay `COINME`.
 
 A `COINME_VAULT` order (`VENDOR_SDK / COINME_VAULT / 1`, `CREDIT_DEBIT_CARD`) runs Polygon's checkout in a
 WKWebView inside the view you pass as `into:`, the way Banxa's card checkout runs: the bundled Meld web
-SDK shows the customer's saved Coinme cards and "Use a new card", Coinme's secure card fields (VGS
-iframes, so card data never reaches this SDK or your app) and Coinme's Risk session. No Coinme library is
+SDK shows the customer's saved Polygon cards and "Use a new card", Polygon's secure card fields (VGS
+iframes, so card data never reaches this SDK or your app) and Polygon's Risk session. No Polygon library is
 added to your app. `Meld.capabilities(for: order)` reports `surface == "embedded"` only when the order
-declares both `CREATE_CUSTOMER_AUTH_TOKEN` and `CREATE_PAYMENT_SESSION` and its Coinme environment matches
+declares both `CREATE_CUSTOMER_AUTH_TOKEN` and `CREATE_PAYMENT_SESSION` and its Polygon environment matches
 `Meld.configure` (`live` with `.production`, `sandbox` otherwise); `mount` throws
 `MeldMountError.missingHost` without a host. The checkout's payment actions go through the SDK to the
 order's own endpoint with the order's bearer.
@@ -620,16 +620,16 @@ order's own endpoint with the order's bearer.
 | Outcome | Callback |
 |---|---|
 | Payment created | `onPaymentSubmitted` |
-| Coinme refused the card (for example in use by another customer, or too many cards) or the payment | `onError(PAYMENT_REJECTED)` |
+| Polygon refused the card (for example in use by another customer, or too many cards) or the payment | `onError(PAYMENT_REJECTED)` |
 | A newly added card was still being verified after 3 minutes | `onError(VERIFICATION_PENDING)` |
 | The order can no longer be paid | `onError(ORDER_STATE_CHANGED)` |
-| Coinme's checkout or service could not be reached | `onError(PROVIDER_LOAD_FAILED)` |
+| Polygon's checkout or service could not be reached | `onError(PROVIDER_LOAD_FAILED)` |
 | Any other failure before the payment was requested | `onError(PRESENTATION_FAILED)` |
 | No readable answer once the payment was requested | `onError(PAYMENT_OUTCOME_UNKNOWN)` |
 
-Coinme's Risk SDK collects device and behavioral signals in the checkout page for fraud prevention: in
+Polygon's Risk SDK collects device and behavioral signals in the checkout page for fraud prevention: in
 App Store Connect > App Privacy, declare **Identifiers > Device ID**, purpose App Functionality, linked to
-the user's identity, and link Coinme's privacy policy from your app's privacy policy.
+the user's identity, and link Polygon's privacy policy from your app's privacy policy.
 
 ### Public calls
 
