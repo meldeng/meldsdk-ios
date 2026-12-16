@@ -1,18 +1,18 @@
 import XCTest
 @testable import MeldSDK
 
-final class CoinmeCardOrderTests: XCTestCase {
+final class PolygonCardOrderTests: XCTestCase {
     func testDeclaredOrderIsAdmittedWithItsSessionData() throws {
-        let order = try CoinmeFixture.meldOrder()
-        XCTAssertTrue(Meld.adapter(for: order) is CoinmeCardAdapter)
+        let order = try PolygonFixture.meldOrder()
+        XCTAssertTrue(Meld.adapter(for: order) is PolygonCardAdapter)
         XCTAssertEqual(Meld.capabilities(for: order).surface, "embedded")
         XCTAssertTrue(Meld.capabilities(for: order).embeddable)
-        let value = try CoinmeCardOrder(order, environment: .sandbox)
+        let value = try PolygonCardOrder(order, environment: .sandbox)
         XCTAssertEqual(value.id, "test-order")
         XCTAssertFalse(value.live)
         XCTAssertEqual(value.actions.operations, ["CREATE_CUSTOMER_AUTH_TOKEN": true, "CREATE_PAYMENT_SESSION": true])
-        XCTAssertEqual(value.description, "CoinmeCardOrder[REDACTED]")
-        XCTAssertNoThrow(try CoinmeCardOrder(CoinmeFixture.meldOrder(savedCards: []), environment: .sandbox))
+        XCTAssertEqual(value.description, "PolygonCardOrder[REDACTED]")
+        XCTAssertNoThrow(try PolygonCardOrder(PolygonFixture.meldOrder(savedCards: []), environment: .sandbox))
     }
 
     func testBothOperationsMustBeDeclaredWithIdempotency() throws {
@@ -46,9 +46,9 @@ final class CoinmeCardOrderTests: XCTestCase {
         }
         try assertRejected { $0["paymentMethodType"] = "APPLE_PAY" }
         // Without a declaration the order is a legacy one, which this protocol never claims.
-        let legacy = try CoinmeFixture.meldOrder { $0.removeValue(forKey: "headlessPresentation") }
-        XCTAssertThrowsError(try CoinmeCardOrder(legacy, environment: .sandbox))
-        XCTAssertFalse(Meld.adapter(for: legacy) is CoinmeCardAdapter)
+        let legacy = try PolygonFixture.meldOrder { $0.removeValue(forKey: "headlessPresentation") }
+        XCTAssertThrowsError(try PolygonCardOrder(legacy, environment: .sandbox))
+        XCTAssertFalse(Meld.adapter(for: legacy) is PolygonCardAdapter)
     }
 
     func testMissingOrMalformedSessionDataIsRejected() throws {
@@ -65,23 +65,23 @@ final class CoinmeCardOrderTests: XCTestCase {
         }
     }
 
-    func testCoinmeEnvironmentMustMatchTheConfiguredMeldEnvironment() throws {
-        let sandbox = try CoinmeFixture.meldOrder()
-        XCTAssertNoThrow(try CoinmeCardOrder(sandbox, environment: .qa))
-        XCTAssertThrowsError(try CoinmeCardOrder(sandbox, environment: .production))
-        let live = try CoinmeFixture.meldOrder { root in
+    func testPolygonEnvironmentMustMatchTheConfiguredMeldEnvironment() throws {
+        let sandbox = try PolygonFixture.meldOrder()
+        XCTAssertNoThrow(try PolygonCardOrder(sandbox, environment: .qa))
+        XCTAssertThrowsError(try PolygonCardOrder(sandbox, environment: .production))
+        let live = try PolygonFixture.meldOrder { root in
             var details = root["paymentMethodResponseDetails"] as! [String: Any]
             var data = details["sdkSessionData"] as! [String: Any]
             data["environment"] = "live"
             details["sdkSessionData"] = data
             root["paymentMethodResponseDetails"] = details
         }
-        XCTAssertThrowsError(try CoinmeCardOrder(live, environment: .sandbox))
-        XCTAssertTrue(try CoinmeCardOrder(live, environment: .production).live)
+        XCTAssertThrowsError(try PolygonCardOrder(live, environment: .sandbox))
+        XCTAssertTrue(try PolygonCardOrder(live, environment: .production).live)
     }
 
     func testMountNeedsAHostView() throws {
-        XCTAssertThrowsError(try CoinmeCardAdapter().mount(order: CoinmeFixture.meldOrder(),
+        XCTAssertThrowsError(try PolygonCardAdapter().mount(order: PolygonFixture.meldOrder(),
                                                          context: MeldMountContext(host: nil, applePay: nil),
                                                          handlers: MeldEventHandlers())) {
             guard case MeldMountError.missingHost = $0 else { return XCTFail("Expected missingHost, got \($0)") }
@@ -101,13 +101,13 @@ final class CoinmeCardOrderTests: XCTestCase {
 
     private func assertRejected(file: StaticString = #filePath, line: UInt = #line,
                                 _ change: (inout [String: Any]) -> Void) throws {
-        let order = try CoinmeFixture.meldOrder(change)
-        XCTAssertThrowsError(try CoinmeCardOrder(order, environment: .sandbox), file: file, line: line)
+        let order = try PolygonFixture.meldOrder(change)
+        XCTAssertThrowsError(try PolygonCardOrder(order, environment: .sandbox), file: file, line: line)
         XCTAssertEqual(Meld.capabilities(for: order).surface, "unsupported", file: file, line: line)
     }
 }
 
-enum CoinmeFixture {
+enum PolygonFixture {
     static let visa: [String: Any] = ["paymentMethodId": "1430243266422767616", "brand": "Visa", "bin": "411111",
                                       "last4": "1111", "expMonth": "12", "expYear": "2030"]
 

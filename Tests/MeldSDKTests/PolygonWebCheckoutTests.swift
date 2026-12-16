@@ -1,7 +1,7 @@
 import XCTest
 @testable import MeldSDK
 
-final class CoinmeWebCheckoutTests: XCTestCase {
+final class PolygonWebCheckoutTests: XCTestCase {
     private let key = "123e4567-e89b-42d3-a456-426614174000"
 
     private func action(body: Any?, key: Any? = "123e4567-e89b-42d3-a456-426614174000") -> [String: Any] {
@@ -13,17 +13,17 @@ final class CoinmeWebCheckoutTests: XCTestCase {
     }
 
     func testThePageMountsTheOrderWithTheWebSDKAndSendsItsActionsToNative() {
-        let html = CoinmeWebCheckout.bootstrapHtml(bundleJs: "/*bundle*/", orderJson: #"{"id":"ord_1"}"#, environment: "qa")
+        let html = PolygonWebCheckout.bootstrapHtml(bundleJs: "/*bundle*/", orderJson: #"{"id":"ord_1"}"#, environment: "qa")
 
         XCTAssertTrue(html.contains("<script>/*bundle*/</script>"))
         XCTAssertTrue(html.contains(#"M.configure({environment:"qa"});"#))
-        XCTAssertTrue(html.contains(#"M.mount({"id":"ord_1"}, document.getElementById('meld-coinme')"#))
+        XCTAssertTrue(html.contains(#"M.mount({"id":"ord_1"}, document.getElementById('meld-polygon')"#))
         XCTAssertTrue(html.contains("M.__setActionTransport("))
         XCTAssertTrue(html.contains("post({type:'action', id:id, headers:request.headers, body:request.body});"))
     }
 
     func testAClosingScriptTagInTheBundleOrTheOrderCannotEndItsScriptEarly() {
-        let html = CoinmeWebCheckout.bootstrapHtml(bundleJs: "var a='</script><b>';",
+        let html = PolygonWebCheckout.bootstrapHtml(bundleJs: "var a='</script><b>';",
                                                    orderJson: #"{"note":"</script><img src=x>","c":"<!--<script>"}"#,
                                                    environment: "sandbox")
 
@@ -35,7 +35,7 @@ final class CoinmeWebCheckoutTests: XCTestCase {
 
     func testTheWebSDKsCallbacksBecomeNativeEvents() {
         func only(_ message: [String: Any]) -> MeldEvent? {
-            let events = CoinmeWebCheckout.events(message, orderId: "ord_1")
+            let events = PolygonWebCheckout.events(message, orderId: "ord_1")
             XCTAssertLessThanOrEqual(events.count, 1)
             return events.first
         }
@@ -59,13 +59,13 @@ final class CoinmeWebCheckoutTests: XCTestCase {
     }
 
     func testAnActionCarriesItsOperationFieldsAndIdempotencyKey() throws {
-        let request = try XCTUnwrap(CoinmeWebCheckout.actionRequest(
+        let request = try XCTUnwrap(PolygonWebCheckout.actionRequest(
             action(body: #"{"version":1,"operation":"CREATE_PAYMENT_SESSION","paymentToken":"pm_1"}"#)))
 
         XCTAssertEqual(request.operation, "CREATE_PAYMENT_SESSION")
         XCTAssertEqual(request.fields as? [String: String], ["paymentToken": "pm_1"])
         XCTAssertEqual(request.key, UUID(uuidString: key))
-        XCTAssertNil(CoinmeWebCheckout.actionRequest(action(body: #"{"version":1,"operation":"READ"}"#, key: nil))?.key)
+        XCTAssertNil(PolygonWebCheckout.actionRequest(action(body: #"{"version":1,"operation":"READ"}"#, key: nil))?.key)
     }
 
     func testAMalformedActionIsRefused() {
@@ -80,21 +80,21 @@ final class CoinmeWebCheckoutTests: XCTestCase {
             action(body: valid, key: 7),
             action(body: #"{"version":1,"operation":"CREATE_PAYMENT_SESSION","pad":""# + String(repeating: "x", count: 65536) + #""}"#),
         ] {
-            XCTAssertNil(CoinmeWebCheckout.actionRequest(message))
+            XCTAssertNil(PolygonWebCheckout.actionRequest(message))
         }
     }
 
     func testThePageGetsTheRawResponseOrNothingWhenThereIsNone() {
-        XCTAssertEqual(CoinmeWebCheckout.resultScript(id: "7", response: (status: 422, body: #"{"version":1}"#)),
+        XCTAssertEqual(PolygonWebCheckout.resultScript(id: "7", response: (status: 422, body: #"{"version":1}"#)),
                        #"window.__meldActionResult("7", 422, "{\"version\":1}");"#)
-        XCTAssertEqual(CoinmeWebCheckout.resultScript(id: "7", response: (status: 502, body: nil)),
+        XCTAssertEqual(PolygonWebCheckout.resultScript(id: "7", response: (status: 502, body: nil)),
                        #"window.__meldActionResult("7", 502, null);"#)
-        XCTAssertEqual(CoinmeWebCheckout.resultScript(id: "7", response: nil),
+        XCTAssertEqual(PolygonWebCheckout.resultScript(id: "7", response: nil),
                        #"window.__meldActionResult("7", null, null);"#)
     }
 
     func testTheVendoredBundleLoadsAndMatchesItsPinnedHash() throws {
-        let bundle = try CoinmeWebCheckout.loadBundle()
+        let bundle = try PolygonWebCheckout.loadBundle()
         XCTAssertTrue(bundle.contains("__setActionTransport"))
     }
 }
