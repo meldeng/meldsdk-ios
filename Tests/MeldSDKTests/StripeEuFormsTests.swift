@@ -156,7 +156,9 @@ final class StripeEuFormsTests: XCTestCase {
     private func withForms(_ body: (UIViewController, StripeForms) async throws -> Void) async throws {
         UIView.setAnimationsEnabled(false)
         defer { UIView.setAnimationsEnabled(true) }
-        let root = UIViewController(), window = UIWindow(frame: UIScreen.main.bounds)
+        let root = UIViewController()
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root; window.makeKeyAndVisible()
         defer { window.isHidden = true }
         let forms = StripeForms(root: { root })
