@@ -331,7 +331,6 @@ final class StripeFlowController {
     /// L1 data is one-way, so a customer steps up only when the order is over their current limits.
     private func stepUpOverLimits() async throws -> Bool {
         if order.region != .us {
-            _ = try? await action("READ_LIMITS")
             try check()
             return true
         }
@@ -366,15 +365,21 @@ final class StripeFlowController {
                 return true
             case ("NOT_AVAILABLE", "REGION_NOT_SUPPORTED"):
                 throw PaymentMethodUnavailable(reason: Self.regionUnavailable)
+            // REJECTED with nothing missing is Stripe refusing the data it holds; with fields missing it is a new customer.
+            case ("REJECTED", "SDK_COLLECT_KYC") where result.missingFields.isEmpty:
+                await showEuRejection()
+                throw StripeKycRejected(errors: result.rejectionErrors)
             // Stripe checks an attach asynchronously and keeps listing data it already holds.
             case ("NOT_STARTED", "SDK_COLLECT_KYC")
+                where !attachedKeys.isEmpty && Set(result.missingFields.map(Self.prefillKey)).isSubset(of: attachedKeys),
+                ("REJECTED", "SDK_COLLECT_KYC")
                 where !attachedKeys.isEmpty && Set(result.missingFields.map(Self.prefillKey)).isSubset(of: attachedKeys):
                 guard waits < Self.attachWaitReads else { return false }
                 waits += 1
                 forms.showProgress("Checking your verification")
                 try await pause(); try check()
                 continue
-            case ("NOT_STARTED", "SDK_COLLECT_KYC"):
+            case ("NOT_STARTED", "SDK_COLLECT_KYC"), ("REJECTED", "SDK_COLLECT_KYC"):
                 try await attachEu(try await euIdentity(fields: result.missingFields))
                 waits = 0
             case ("PENDING", "SDK_COLLECT_IDENTIFIERS"):
@@ -496,7 +501,7 @@ final class StripeFlowController {
     /// An EU session create Stripe refused before any charge: a KYC step to run, the region, or a final KYC rejection.
     private func euRefusal(_ result: StripeActionResponse) async throws -> Outcome? {
         switch (result.status, result.next) {
-        case ("REJECTED", let next) where Self.euSteps.contains(next):
+        case ("REJECTED", let next) where Self.euRefusalSteps.contains(next):
             refusedBeforePayment = true; financialStarted = false
             if next == "SDK_COLLECT_KYC" { _ = try await verifyCustomer() } else { try await runEuStep(next) }
             return .verificationRequired
@@ -523,7 +528,7 @@ final class StripeFlowController {
         }
     }
 
-    private static let euSteps: Set<String> = ["SDK_COLLECT_KYC", "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION", "SDK_VERIFY_IDENTITY"]
+    private static let euRefusalSteps: Set<String> = ["SDK_COLLECT_KYC", "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION", "SDK_VERIFY_IDENTITY"]
     private static let euIdentityFields = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ADDRESS_LINE_1", "ADDRESS_CITY",
                                            "ADDRESS_POSTAL_CODE", "ADDRESS_COUNTRY", "NATIONALITIES", "BIRTH_CITY", "BIRTH_COUNTRY"]
     private static let euKeys: Set<String> = ["FIRST_NAME", "LAST_NAME", "DATE_OF_BIRTH", "ADDRESS", "NATIONALITIES", "BIRTH_CITY",
@@ -581,9 +586,9 @@ final class StripeFlowController {
                             throw StripeNativeError.actionRequired
                         }
                         guard response.session == requested else { throw StripeNativeError.invalidResponse }
-                        if ["SDK_COLLECT_KYC", "SDK_VERIFY_IDENTITY", "SDK_REGISTER_WALLET", "REFRESH_QUOTE",
-                            "SDK_COLLECT_IDENTIFIERS", "SDK_ACCEPT_ATTESTATION"].contains(response.next)
-                            || (self.order.region != .us && Self.euSessionEnd(response)) {
+                        if ["SDK_COLLECT_KYC", "SDK_VERIFY_IDENTITY", "SDK_REGISTER_WALLET", "REFRESH_QUOTE"].contains(response.next)
+                            || (self.order.region != .us
+                                && (Self.euRefusalSteps.contains(response.next) || Self.euSessionEnd(response))) {
                             followUp = response
                             throw StripeNativeError.actionRequired
                         }
@@ -603,7 +608,7 @@ final class StripeFlowController {
                 if let followUp { result = followUp; continue }
                 if authorizationRequired { throw StripeNativeError.authorizationRequired }
                 return try observe(await action("READ_SUBMISSION").submission())
-            case ("REJECTED", let next) where order.region != .us && Self.euSteps.contains(next):
+            case ("REJECTED", let next) where order.region != .us && Self.euRefusalSteps.contains(next):
                 try await runEuStep(next)
                 guard try await verifyCustomer() else { return .verificationPending }
             case ("PENDING", "RETRY") where order.region != .us:

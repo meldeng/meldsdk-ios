@@ -1726,21 +1726,38 @@ final class StripeFlowControllerTests: XCTestCase {
         await checkout.flow.close()
     }
 
-    func testAnEuOrderReadsItsLimitsOnceAndNeverStepsUpFromThem() async throws {
-        let answers: [Result<[String: Any], Error>] = [FlowHarness.limits("SDK_COLLECT_IDENTIFIERS"), FlowHarness.limits("SDK_COLLECT_KYC"),
-                                                       .failure(PaymentActionError.invalidResponse)]
-        for (index, limits) in answers.enumerated() {
-            let h = try FlowHarness(eu: true)
-            h.client.limits = [limits]
-            h.client.responses = FlowHarness.eu() + FlowHarness.paid
-            let outcome = try await h.flow.run()
-            XCTAssertEqual(outcome, .submitted, "\(index)")
-            XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_LIMITS" }.count, 1, "\(index)")
-            XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_CUSTOMER_STATUS" }.count, 1, "\(index)")
-            XCTAssertTrue(h.forms.calls.isEmpty, "\(index)")
-            XCTAssertFalse(h.driver.calls.contains("missingIdentifiers"), "\(index)")
-            await h.flow.close()
-        }
+    func testAnEuOrderNeverReadsOrStepsUpFromItsLimits() async throws {
+        let h = try FlowHarness(eu: true)
+        h.client.limits = [FlowHarness.limits("SDK_COLLECT_KYC")]
+        h.client.responses = FlowHarness.eu() + FlowHarness.paid
+        let outcome = try await h.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_LIMITS" }.count, 0)
+        XCTAssertEqual(h.client.calls.filter { $0.operation == "READ_CUSTOMER_STATUS" }.count, 1)
+        XCTAssertTrue(h.forms.calls.isEmpty)
+        XCTAssertFalse(h.driver.calls.contains("missingIdentifiers"))
+        await h.flow.close()
+    }
+
+    func testAnEuCustomerRejectedForMissingDataIsAskedForItAndOneWithNothingMissingIsRejected() async throws {
+        let missing = try FlowHarness(eu: true)
+        missing.client.responses = FlowHarness.eu() + [
+            FlowHarness.customer("REJECTED", next: "SDK_COLLECT_KYC", missing: ["BIRTH_CITY"])] + FlowHarness.paid
+        let outcome = try await missing.flow.run()
+        XCTAssertEqual(outcome, .submitted)
+        XCTAssertEqual(missing.forms.euIdentityRequests, [["BIRTH_CITY"]])
+        XCTAssertEqual(missing.driver.euAttached.count, 1)
+        await missing.flow.close()
+
+        let refused = try FlowHarness(eu: true)
+        refused.client.responses = FlowHarness.eu() + [FlowHarness.customer("REJECTED", next: "SDK_COLLECT_KYC", missing: [],
+            tiers: ["L1": "REJECTED"], errors: ["L1": ["ID_DOCUMENT_VERIFICATION_FAILED"]])]
+        let refusedOutcome = try await refused.flow.run()
+        XCTAssertEqual(refusedOutcome, .kycRejected(["ID_DOCUMENT_VERIFICATION_FAILED"]))
+        XCTAssertEqual(refused.forms.rejections, [StripeFlowController.rejectionTitle])
+        XCTAssertTrue(refused.forms.euIdentityRequests.isEmpty)
+        XCTAssertFalse(refused.driver.calls.contains("collectPayment"))
+        await refused.flow.close()
     }
 
     func testAUsOrderFailsClosedOnAnEuStepFromLinkCompletion() async throws {
