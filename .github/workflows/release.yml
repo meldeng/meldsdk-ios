@@ -1,11 +1,12 @@
 name: Release
 
-# Publishes MeldSDK to CocoaPods trunk when a version tag is pushed.
+# Publishes MeldSDK to Meld's CocoaPods specs repo (meldeng/Specs) when a version tag is pushed.
+# CocoaPods trunk became read-only on 2026-12-02 and takes no new versions.
 # SPM needs nothing extra — the git tag IS the SPM release, so pushing the tag is enough for SPM.
 # The published pod version is the tag name (a leading "v" is stripped), e.g.:
 #   git tag 0.3.0 && git push origin 0.3.0
 # Required repo secret (Settings -> Secrets and variables -> Actions):
-#   COCOAPODS_TRUNK_TOKEN   your trunk session token (see: pod trunk me --verbose, or ~/.netrc)
+#   SPECS_DEPLOY_KEY   private half of a write deploy key on meldeng/Specs
 on:
   push:
     tags:
@@ -32,24 +33,24 @@ jobs:
           POD_VERSION: ${{ steps.version.outputs.value }}
         run: pod lib lint MeldSDK.podspec --allow-warnings
 
-      - name: Push to CocoaPods trunk
+      - name: Push to meldeng/Specs
         env:
-          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
           POD_VERSION: ${{ steps.version.outputs.value }}
-        # CocoaPods trunk is flaky: it sometimes returns a 500 *after* accepting the pod, and a
-        # re-run then reports "duplicate entry". Both mean the version is actually live — so treat
-        # them as success, and verify against trunk before failing for real (keeps re-runs green).
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
         run: |
-          set +e
-          OUT=$(pod trunk push MeldSDK.podspec --allow-warnings 2>&1); CODE=$?
-          echo "$OUT"
-          [ $CODE -eq 0 ] && exit 0
-          echo "$OUT" | grep -qiE "duplicate entry|already been pushed|already exists" && {
-            echo "::notice::${POD_VERSION} already on trunk — treating as success."; exit 0; }
-          if pod trunk info MeldSDK 2>/dev/null | grep -q -- "- ${POD_VERSION} "; then
-            echo "::notice::trunk push errored but ${POD_VERSION} is registered — treating as success."; exit 0
-          fi
-          echo "::error::trunk push failed and ${POD_VERSION} is not on trunk."; exit $CODE
+          set -euo pipefail
+          mkdir -p ~/.ssh && printf '%s\n' "$SPECS_DEPLOY_KEY" > ~/.ssh/specs && chmod 600 ~/.ssh/specs
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/specs -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone --depth 1 git@github.com:meldeng/Specs.git "$RUNNER_TEMP/specs"
+          dir="$RUNNER_TEMP/specs/MeldSDK/$POD_VERSION"
+          if [ -e "$dir" ]; then echo "::notice::$POD_VERSION already in meldeng/Specs."; exit 0; fi
+          mkdir -p "$dir"
+          pod ipc spec MeldSDK.podspec > "$dir/MeldSDK.podspec.json"
+          cd "$RUNNER_TEMP/specs"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Add MeldSDK $POD_VERSION"
+          git push origin HEAD:main
 
       - name: Create GitHub Release
         env:
