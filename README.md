@@ -34,10 +34,15 @@ targets: [
 ]
 ```
 
-**CocoaPods.** `MeldSDK` is on the public CocoaPods trunk — add it by name and run `pod install`.
-(This is also how the React Native wrapper consumes the SDK.)
+**CocoaPods.** CocoaPods trunk is read-only and stops at 0.12.2, so `MeldSDK` 0.13.0 and later
+come from Meld's specs repo. Add both sources at the top of your Podfile. Once a Podfile declares
+any source, trunk is dropped unless you list it too. Then run `pod install`. The React Native
+wrapper consumes the SDK the same way.
 
 ```ruby
+source 'https://github.com/meldeng/Specs.git'
+source 'https://cdn.cocoapods.org/'
+
 pod 'MeldSDK', '~> 0.13.0'
 ```
 
