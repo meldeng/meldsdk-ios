@@ -15,6 +15,23 @@ final class PolygonCardOrderTests: XCTestCase {
         XCTAssertNoThrow(try PolygonCardOrder(PolygonFixture.meldOrder(savedCards: []), environment: .sandbox))
     }
 
+    func testCardSellIsAdmittedUnderPayoutToCardOnlyWithASellSession() throws {
+        let presentation = try XCTUnwrap(MeldHeadlessPresentation(json: ["surface": "VENDOR_SDK", "protocol": "COINME_VAULT", "version": 1]))
+        XCTAssertEqual(Meld.capabilities(for: presentation, paymentMethodType: "PAYOUT_TO_CARD").surface, "embedded")
+        let sell = try PolygonFixture.meldOrder(PolygonFixture.sell)
+        XCTAssertTrue(Meld.adapter(for: sell) is PolygonCardAdapter)
+        XCTAssertTrue(Meld.capabilities(for: sell).embeddable)
+        XCTAssertNoThrow(try PolygonCardOrder(sell, environment: .sandbox))
+        try assertRejected { root in
+            PolygonFixture.sell(&root)
+            var details = root["paymentMethodResponseDetails"] as! [String: Any]
+            var data = details["sdkSessionData"] as! [String: Any]
+            data.removeValue(forKey: "paymentProcessAssociation")
+            details["sdkSessionData"] = data
+            root["paymentMethodResponseDetails"] = details
+        }
+    }
+
     func testBothOperationsMustBeDeclaredWithIdempotency() throws {
         for operations in [
             [["operation": "CREATE_PAYMENT_SESSION", "idempotencyKeyRequired": true]],
@@ -130,6 +147,19 @@ enum PolygonFixture {
         ]
         change(&value)
         return value
+    }
+
+    /// A card sell: PAYOUT_TO_CARD with a SELL session on the offramp actions endpoint.
+    static func sell(_ root: inout [String: Any]) {
+        root["paymentMethodType"] = "PAYOUT_TO_CARD"
+        var details = root["paymentMethodResponseDetails"] as! [String: Any]
+        var data = details["sdkSessionData"] as! [String: Any]
+        data["paymentProcessAssociation"] = "SELL"
+        details["sdkSessionData"] = data
+        root["paymentMethodResponseDetails"] = details
+        var actions = root["paymentActions"] as! [String: Any]
+        actions["endpoint"] = "/crypto/order/headless/offramp/COINME/test-order/actions"
+        root["paymentActions"] = actions
     }
 
     static func meldOrder(savedCards: [[String: Any]] = [visa], _ change: (inout [String: Any]) -> Void = { _ in }) throws -> MeldOrder {

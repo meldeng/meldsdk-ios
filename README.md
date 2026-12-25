@@ -623,7 +623,8 @@ That outcome is logged, not delivered, so unmounting on `onPaymentSubmitted` is 
 
 Coinme, Inc. is now Polygon Labs Payments. The API values stay `COINME`.
 
-A `COINME_VAULT` order (`VENDOR_SDK / COINME_VAULT / 1`, `CREDIT_DEBIT_CARD`) runs Polygon's checkout in a
+A `COINME_VAULT` order (`VENDOR_SDK / COINME_VAULT / 1`, `CREDIT_DEBIT_CARD`, or `PAYOUT_TO_CARD` for a card sell
+whose session says `paymentProcessAssociation: "SELL"`) runs Polygon's checkout in a
 WKWebView inside the view you pass as `into:`, the way Banxa's card checkout runs: the bundled Meld web
 SDK shows the customer's saved Polygon cards and "Use a new card", Polygon's secure card fields (VGS
 iframes, so card data never reaches this SDK or your app) and Polygon's Risk session. No Polygon library is
