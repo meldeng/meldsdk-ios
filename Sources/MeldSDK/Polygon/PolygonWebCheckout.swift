@@ -13,7 +13,7 @@ final class PolygonWebCheckout: MeldProviderSession {
     // SHA-256 of the vendored Meld web SDK bundle (meldsdk `node sdk/build.js`, with Polygon's Vault 1.2.0
     // and Risk 1.1.1 web SDKs). Update deliberately when the bundle is revved; drift fails the mount
     // rather than silently running other checkout code.
-    static let expectedBundleSha256 = "a56b784d20cc7540c486e7a98013d64cf26d91ff3e4aa7d5e2f74a7161223db8"
+    static let expectedBundleSha256 = "ac9c8ad7db911bc7b8934894cbb737a34054aaf4a424838244b7279821dc5fdc"
 
     /// The origin the bootstrap page claims; nothing is served or fetched from it. Ours, not Polygon's or
     /// VGS's, so Polygon's secure card fields stay cross-origin to the page and its bridge script.

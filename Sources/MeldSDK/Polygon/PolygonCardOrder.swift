@@ -15,7 +15,7 @@ struct PolygonCardOrder: CustomStringConvertible {
     init(_ order: MeldOrder, environment: MeldEnvironment) throws {
         guard let presentation = order.headlessPresentation,
               presentation.surface == "VENDOR_SDK", presentation.protocolName == "COINME_VAULT",
-              presentation.version == 1, order.paymentMethodType == "CREDIT_DEBIT_CARD",
+              presentation.version == 1, ["CREDIT_DEBIT_CARD", "PAYOUT_TO_CARD"].contains(order.paymentMethodType),
               let id = order.id, !id.isEmpty,
               let details = order.paymentMethodResponseDetails?.raw,
               Self.token(details["sdkSessionToken"]) != nil,
@@ -23,7 +23,9 @@ struct PolygonCardOrder: CustomStringConvertible {
               ["customerId", "paymentProviderId", "riskClientId", "riskPartnerId"].allSatisfy({ Self.token(data[$0]) != nil }),
               let polygonEnvironment = data["environment"] as? String, ["sandbox", "live"].contains(polygonEnvironment),
               (environment == .production) == (polygonEnvironment == "live"),
-              data["savedCards"] == nil || data["savedCards"] is [Any]
+              data["savedCards"] == nil || data["savedCards"] is [Any],
+              // A card sell only saves a payout card, so its session must say SELL.
+              order.paymentMethodType != "PAYOUT_TO_CARD" || data["paymentProcessAssociation"] as? String == "SELL"
         else { throw PolygonCardError.invalidOrder }
         let actions = try PaymentActionDescriptor(order: order, environment: environment)
         guard Self.operations.allSatisfy({ actions.operations[$0.key] == $0.value }) else { throw PolygonCardError.invalidOrder }

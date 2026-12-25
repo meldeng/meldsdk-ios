@@ -4,9 +4,11 @@ import UIKit
 /// in a WebView (`PolygonWebCheckout`): Polygon's web Vault fields capture the card and its web Risk SDK
 /// scores the device, so no Polygon library ships in this SDK. Settlement arrives by webhook.
 struct PolygonCardAdapter: MeldAdapter {
-    let label = "Polygon card (CREDIT_DEBIT_CARD / VENDOR_SDK COINME_VAULT)"
+    let label = "Polygon card (CREDIT_DEBIT_CARD or PAYOUT_TO_CARD / VENDOR_SDK COINME_VAULT)"
     let capabilities = MeldCapabilities(embeddable: true, surface: "embedded", requiresUserGesture: false)
-    let presentations = [MeldAdapterPresentation("CREDIT_DEBIT_CARD", "VENDOR_SDK", "COINME_VAULT")]
+    // A buy pays with the card; a sell (PAYOUT_TO_CARD) saves it as the payout card.
+    let presentations = [MeldAdapterPresentation("CREDIT_DEBIT_CARD", "VENDOR_SDK", "COINME_VAULT"),
+                         MeldAdapterPresentation("PAYOUT_TO_CARD", "VENDOR_SDK", "COINME_VAULT")]
 
     func acceptsDeclaredOrder(_ order: MeldOrder) -> Bool { (try? PolygonCardOrder(order, environment: Meld.environment)) != nil }
     func matches(_ order: MeldOrder) -> Bool { false }

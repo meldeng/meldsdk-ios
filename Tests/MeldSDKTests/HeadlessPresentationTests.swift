@@ -53,6 +53,7 @@ final class HeadlessPresentationTests: XCTestCase {
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP"),
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "NATIVE_SDK", "STRIPE_CRYPTO_ONRAMP", version: 2),
             MeldAdapterPresentation("CREDIT_DEBIT_CARD", "VENDOR_SDK", "COINME_VAULT"),
+            MeldAdapterPresentation("PAYOUT_TO_CARD", "VENDOR_SDK", "COINME_VAULT"),
         ]
         XCTAssertEqual(Set(Meld.adapters.flatMap(\.presentations)), catalog)
     }
