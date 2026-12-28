@@ -245,6 +245,10 @@ public enum Meld {
     /// - **Native Apple Pay sheet**: pass `applePay:` with the order's amount/currency and billing
     ///   email fallback. `Meld.mount(order, applePay: request, handlers:)`
     ///
+    /// Pass `theme:` to restyle a payment form that supports it, today the Banxa card form: colours,
+    /// corner radius and font. Other surfaces ignore it, and a value the form cannot use is dropped
+    /// on its own, so a theme never makes `mount` throw.
+    ///
     /// Returns a handle; `handle.unmount()` tears down the surface (removes the widget or dismisses
     /// the sheet). Hold the handle for as long as the payment UI is in use: releasing it unmounts the
     /// session with no callback. Call on the main thread. Static payload errors throw; state-dependent
@@ -253,6 +257,7 @@ public enum Meld {
         _ order: MeldOrder,
         into host: UIView? = nil,
         applePay: MeldApplePayRequest? = nil,
+        theme: MeldTheme? = nil,
         handlers: MeldEventHandlers = MeldEventHandlers()
     ) throws -> MeldWidgetHandle {
         guard let adapter = adapter(for: order) else {
@@ -265,7 +270,7 @@ public enum Meld {
         }
         // The adapter owns how its surface is rendered (URL in a WebView, native PassKit sheet, …)
         // and validates whatever it needs from the context.
-        let context = MeldMountContext(host: host, applePay: applePay)
+        let context = MeldMountContext(host: host, applePay: applePay, theme: theme)
         // Gate here rather than in a host's dispatch so it also covers adapters that invoke a
         // handler directly — see TerminalGate.
         let gate = TerminalGate()

@@ -40,6 +40,17 @@ authorization posts the encrypted token to the order's session-scoped process en
 the same `onReady` / `onPaymentSubmitted` / `onStatusChange` / `onCancel` / `onError` events as the
 card flow. (Wiring: [`ApplePay.swift`](Sources/ApplePay.swift).)
 
+**Theme.** Launch the app with `MELD_DEMO_THEME=1` in its environment (an Xcode scheme variable, or
+`SIMCTL_CHILD_MELD_DEMO_THEME=1 xcrun simctl launch booted <bundle id>`) to mount the payment form
+with a deliberately loud theme, so it is obvious whether the form took it. It applies to the Banxa
+card form.
+
+**A Banxa card order.** Three more demo-only variables, set the same way, make one possible:
+`MELD_AMOUNT=100` (Banxa's minimum is 20 USD), `MELD_PROVIDERS=BANXA` (a quote for every provider can
+fail on one of them) and `MELD_ACCEPT_TERMS=1` (sends the customer's acceptance of the provider's
+agreements on the order). Use a US corridor with them: `MELD_SOURCE_CURRENCY=USD`,
+`MELD_DEST_CURRENCY=USDC`, `MELD_COUNTRY=US` and an `0x` `MELD_WALLET`.
+
 **Apple Pay is off by default** so the demo signs and runs on a free **Personal Team** — which
 *cannot* use the Apple Pay capability (Xcode shows "Personal development teams … do not support the
 Apple Pay capability"). The card flow works regardless. With Apple Pay off, selecting it just shows

@@ -39,7 +39,9 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
         let orderId = order.id
         let bundle = try Self.loadBundle()
         let theme = try Self.loadTheme()
-        let html = Self.bootstrapHtml(bundleJs: bundle, themeCss: theme, clientToken: clientToken)
+        let html = Self.bootstrapHtml(
+            bundleJs: bundle, themeCss: theme, clientToken: clientToken,
+            theme: MeldResolvedTheme.resolve(context.theme))
 
         let session = WebViewHost(
             url: Self.pageOrigin(),
@@ -66,7 +68,23 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
     /// is Primer's: `ready`, `payment-start`, `payment-success`, `payment-failure`, `payment-cancel`,
     /// plus card-level `card-error` (inline field validation, deliberately not surfaced — see
     /// `interpret`).
-    static func bootstrapHtml(bundleJs: String, themeCss: String, clientToken: String) -> String {
+    ///
+    /// `theme` is the integrator's, already validated. Its tokens follow the SDK's own phone tuning in
+    /// the same rule, so a value the integrator sets wins and everything else keeps the default.
+    /// Primer's default tokens are declared again ahead of both, so the ones it derives follow the
+    /// theme. With no theme the page is byte-for-byte what it was before theming existed.
+    /// The declarations inside the theme stylesheet's one rule, or "" when it has no such rule.
+    static func defaultTokenDeclarations(_ themeCss: String) -> String {
+        guard let open = themeCss.range(of: "primer-checkout{"),
+              let close = themeCss.range(of: "}", options: .backwards),
+              open.upperBound <= close.lowerBound else { return "" }
+        let body = themeCss[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty || body.hasSuffix(";") ? body : body + ";"
+    }
+
+    static func bootstrapHtml(
+        bundleJs: String, themeCss: String, clientToken: String, theme: MeldResolvedTheme? = nil
+    ) -> String {
         // Guard against a literal </script> inside the bundle prematurely closing the tag.
         let safeBundle = bundleJs.replacingOccurrences(of: "</script", with: "<\\/script")
         // The same hazard one tag over: a `</style` sequence in the theme would close the block early
@@ -80,6 +98,23 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
         let tokenJSON = ((try? JSONSerialization.data(withJSONObject: [clientToken]))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]")
             .replacingOccurrences(of: "</script", with: "<\\/script")
+        // A JS string literal, single-quoted like its neighbours. Validation leaves a font list as the
+        // only value that can carry a quote; escaping here keeps the literal intact whatever passes.
+        let themeDeclarations = BanxaTheme.declarations(theme)
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "</", with: "<\\/")
+        let themeLine = themeDeclarations.isEmpty ? "" : "\n      '\(themeDeclarations)',"
+        // Primer derives some tokens from others (an input's background from the page background, the
+        // focus ring from the brand colour), and a derived token is worked out on the element that
+        // declares it. The stylesheet above declares them on `:root`, where the integrator's values
+        // are not set, so with a theme the defaults are declared again here, on the element the theme
+        // is on. Without a theme nothing is added.
+        let defaultTokens = themeDeclarations.isEmpty ? "" : defaultTokenDeclarations(themeCss)
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "</", with: "<\\/")
+        let defaultsLine = defaultTokens.isEmpty ? "" : "\n      '\(defaultTokens)',"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -113,12 +148,12 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
             // `--primer-size-*` is left alone: despite the name it sizes icons and spinners, not
             // fields, and raising it stretches the card-network badge across the number input.
             el.setAttribute('custom-styles', [
-              'primer-checkout{',
+              'primer-checkout{',\(defaultsLine)
               '--primer-typography-body-medium-size:15px;',
               '--primer-typography-body-small-size:13px;',
               '--primer-space-medium:14px;',
               '--primer-radius-base:10px;',
-              '--primer-radius-button:12px;',
+              '--primer-radius-button:12px;',\(themeLine)
               '}'
             ].join(''));
             [

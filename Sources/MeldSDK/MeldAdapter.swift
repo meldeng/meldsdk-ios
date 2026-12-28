@@ -26,6 +26,9 @@ struct MeldMountContext {
     /// Inputs for a native Apple Pay sheet (amount/currency/country/wallet/IP) not carried on the
     /// order. Nil for non-Apple-Pay orders.
     let applePay: MeldApplePayRequest?
+    /// The integrator's theme, as given. A surface that can be themed resolves and applies it; every
+    /// other surface ignores it.
+    var theme: MeldTheme? = nil
 }
 
 /// A provider/payment-method adapter. The SDK is a container manager and event relay; everything

@@ -79,6 +79,18 @@ func makeDemoHandlers(events: EventLog, finish: @escaping (String) -> Void) -> M
     )
 }
 
+/// demo-only: a deliberately loud theme, so it is obvious at a glance whether the payment form took
+/// it. Off unless the app is launched with `MELD_DEMO_THEME=1` in its environment (an Xcode scheme
+/// variable, or `SIMCTL_CHILD_MELD_DEMO_THEME=1 xcrun simctl launch …`). A real app passes its brand.
+enum DemoTheme {
+    static let current: MeldTheme? = ProcessInfo.processInfo.environment["MELD_DEMO_THEME"] == "1"
+        ? MeldTheme(
+            colors: .init(primary: "#E11D48", background: "#FFF7ED", text: "#3B0764", border: "#F59E0B", error: "#7C2D12"),
+            borderRadius: 20,
+            fontFamily: "Georgia, serif")
+        : nil
+}
+
 /// Bridges `Meld.mount` into SwiftUI. This is the part you adapt for your own app.
 struct WidgetContainer: UIViewRepresentable {
     let order: MeldOrder
@@ -95,7 +107,8 @@ struct WidgetContainer: UIViewRepresentable {
         do {
             // SDK: mount the order into the container, passing your event handlers.
             context.coordinator.handle = try Meld.mount(
-                order, into: container, applePay: applePay, handlers: context.coordinator.eventHandlers())
+                order, into: container, applePay: applePay, theme: DemoTheme.current,
+                handlers: context.coordinator.eventHandlers())
         } catch {
             events.record("mount failed: \(error.localizedDescription)")
         }
