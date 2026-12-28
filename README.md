@@ -86,10 +86,10 @@ let theme = MeldTheme(
         primary:    "#E11D48",  // pay button, focused field, loader
         background: "#FFFFFF",  // the form and its fields
         text:       "#111827",
-        border:     "#D1D5DB",  // field border at rest
+        border:     "#D1D5DB",  // field border at rest (web presenter only, see below)
         error:      "#B91C1C"   // invalid-field border and message
     ),
-    borderRadius: 12,           // fields and the pay button, in points (0–64)
+    borderRadius: 12,           // the pay button, in points (0–64)
     fontFamily: "Inter, sans-serif"
 )
 
@@ -104,8 +104,9 @@ let handle = try Meld.mount(order, into: containerView, theme: theme, handlers: 
 - The theme is read when the order mounts. Changing it afterwards does not restyle a form that is
   already on screen.
 - It applies to the **Banxa card form**, which on iOS is Primer's native form. That form has no font
-  setting, so `fontFamily` has no effect there and the form keeps the system font; colours and
-  corner radius apply. Once you set a colour, that colour is fixed: it no longer follows the
+  setting, so `fontFamily` has no effect there and the form keeps the system font. It underlines its fields in
+  the `primary` colour instead of drawing a border, so `border` is not visible and the corner radius
+  rounds the pay button only; the other colours apply. Once you set a colour, that colour is fixed: it no longer follows the
   device's light or dark appearance, so set `background` and `text` together.
 - The Apple Pay sheet and other providers' forms are not yours or Meld's to style and ignore it.
 - `MeldTheme(json:)` builds the theme from the JSON object the web and React Native SDKs take, if
