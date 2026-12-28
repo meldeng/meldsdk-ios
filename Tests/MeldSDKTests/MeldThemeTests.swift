@@ -77,6 +77,14 @@ final class MeldThemeTests: XCTestCase {
         }
     }
 
+    func testAFontWithAStrayQuoteIsRefusedWithAWarning() {
+        for bad in ["Inter\"", "'Open Sans", "'Open Sans\", serif", "Inter, 'Open' Sans'"] {
+            let (resolved, warnings) = resolve(MeldTheme(fontFamily: bad))
+            XCTAssertNil(resolved, "\(bad) must be refused")
+            XCTAssertEqual(warnings, ["fontFamily"])
+        }
+    }
+
     // MARK: - JSON form (the React Native bridge)
 
     func testTheJSONFormReadsTheSameShapeTheWebSDKTakes() {

@@ -61,6 +61,15 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
     }
 
 
+    /// The declarations inside the theme stylesheet's one rule, or "" when it has no such rule.
+    static func defaultTokenDeclarations(_ themeCss: String) -> String {
+        guard let open = themeCss.range(of: "primer-checkout{"),
+              let close = themeCss.range(of: "}", options: .backwards),
+              open.upperBound <= close.lowerBound else { return "" }
+        let body = themeCss[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty || body.hasSuffix(";") ? body : body + ";"
+    }
+
     /// HTML that registers `<banxa-primer-checkout>`, hands it the client token, and relays the
     /// component's `banxa:*` events to native through `window.meldSendToNativeApp`.
     ///
@@ -73,15 +82,6 @@ struct BanxaWebCheckoutPresenter: BanxaCheckoutPresenter {
     /// the same rule, so a value the integrator sets wins and everything else keeps the default.
     /// Primer's default tokens are declared again ahead of both, so the ones it derives follow the
     /// theme. With no theme the page is byte-for-byte what it was before theming existed.
-    /// The declarations inside the theme stylesheet's one rule, or "" when it has no such rule.
-    static func defaultTokenDeclarations(_ themeCss: String) -> String {
-        guard let open = themeCss.range(of: "primer-checkout{"),
-              let close = themeCss.range(of: "}", options: .backwards),
-              open.upperBound <= close.lowerBound else { return "" }
-        let body = themeCss[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-        return body.isEmpty || body.hasSuffix(";") ? body : body + ";"
-    }
-
     static func bootstrapHtml(
         bundleJs: String, themeCss: String, clientToken: String, theme: MeldResolvedTheme? = nil
     ) -> String {

@@ -124,8 +124,18 @@ struct MeldResolvedTheme: Equatable {
     /// could end the declaration or the rule (`; { } < > \ /` and parentheses) is refused outright.
     static func isFontFamily(_ value: String) -> Bool {
         guard (1...200).contains(value.count) else { return false }
-        return value.allSatisfy { character in
+        let allowed = value.allSatisfy { character in
             character.isASCII && (character.isLetter || character.isNumber || " ,'\"_-".contains(character))
+        }
+        guard allowed else { return false }
+        // Each family is bare, or wrapped in one matching pair of quotes. A stray quote would open a
+        // CSS string that never closes and swallow every declaration written after it.
+        return value.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { part in
+            let family = part.trimmingCharacters(in: .whitespaces)
+            let quotes = family.filter { $0 == "'" || $0 == "\"" }
+            if quotes.isEmpty { return true }
+            guard quotes.count == 2, family.count >= 2, let first = family.first, let last = family.last else { return false }
+            return first == last && (first == "'" || first == "\"")
         }
     }
 }
