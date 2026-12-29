@@ -27,13 +27,25 @@ enum DemoConfig {
     // complete via Apple Pay. Override per your account via Secrets.xcconfig (MELD_COUNTRY etc.):
     // the Uphold card demo wants a US corridor (USD -> USDC, US, an 0x wallet), so set
     // MELD_SOURCE_CURRENCY/MELD_DEST_CURRENCY/MELD_COUNTRY/MELD_WALLET when exercising that one.
-    static let sourceAmount = "15"
+    static var sourceAmount: String { setting(env: "MELD_AMOUNT", info: "MeldAmount", default: "15") }
     static var sourceCurrency: String { setting(env: "MELD_SOURCE_CURRENCY", info: "MeldSourceCurrency", default: "EUR") }
     static var destinationCurrency: String { setting(env: "MELD_DEST_CURRENCY", info: "MeldDestCurrency", default: "BTC") }
     static var country: String { setting(env: "MELD_COUNTRY", info: "MeldCountry", default: "FR") }
     static var defaultWallet: String {
         setting(env: "MELD_WALLET", info: "MeldWallet", default: "bc1qr74wmrcwqq9w5yxczxj6udts9mnqsh3xlhk5yp")
     }
+
+    /// demo-only: comma-separated providers to ask for quotes (`MELD_PROVIDERS=BANXA`). Empty asks every
+    /// headless provider of the corridor; one failing provider can then fail the whole quote call.
+    static var providers: [String] {
+        setting(env: "MELD_PROVIDERS", info: "MeldProviders", default: "")
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).uppercased() }.filter { !$0.isEmpty }
+    }
+
+    /// demo-only: `MELD_ACCEPT_TERMS=1` sends the customer's acceptance of the provider's agreements on
+    /// the order (`verification.agreementAcceptedAt`), which Banxa requires. A real app sends the moment
+    /// its user actually accepted them.
+    static var acceptTerms: Bool { setting(env: "MELD_ACCEPT_TERMS", info: "MeldAcceptTerms", default: "") == "1" }
 
     /// Two-letter country code rendered as a flag emoji (regional-indicator symbols).
     static var countryFlag: String {
@@ -103,6 +115,7 @@ struct OrderService {
             "paymentMethodType": "CREDIT_DEBIT_CARD",
         ]
         if !DemoConfig.meldCustomerId.isEmpty { body["customerId"] = DemoConfig.meldCustomerId }
+        if !DemoConfig.providers.isEmpty { body["serviceProviders"] = DemoConfig.providers }
         let (data, _) = try await post("/payments/crypto/quote?integrationMode=HEADLESS", body)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let rawQuotes = json?["quotes"] as? [[String: Any]], !rawQuotes.isEmpty else {
@@ -143,6 +156,9 @@ struct OrderService {
             "countryCode": DemoConfig.country,
         ]
         if let clientIP { body["clientIpAddress"] = clientIP }
+        if DemoConfig.acceptTerms {
+            body["verification"] = ["agreementAcceptedAt": ISO8601DateFormatter().string(from: Date())]
+        }
 
         let (data, http) = try await post("/crypto/order/headless/onramp", body)
         guard (200..<300).contains(http.statusCode) else { // headless order returns 201 Created

@@ -31,7 +31,10 @@ struct BanxaNativeCheckoutPresenter: BanxaCheckoutPresenter {
                 "Banxa card order is missing sdkSessionToken, the Primer client token the card form is presented "
                     + "from. The backend did not receive one from Banxa for this order.")
         }
-        let session = BanxaPrimerCardSession(orderId: order.id, handlers: handlers)
+        // Resolved here, at mount: a value the form cannot use is logged when the integrator calls
+        // mount, and what the form shows cannot change under a caller who keeps the theme around.
+        let session = BanxaPrimerCardSession(
+            orderId: order.id, handlers: handlers, theme: MeldResolvedTheme.resolve(context.theme))
         // Presenting is main-thread work and mount() is nonisolated: hop, as the Apple Pay adapter does.
         DispatchQueue.main.async {
             session.present(clientToken: clientToken)
@@ -48,6 +51,7 @@ final class BanxaPrimerCardSession: NSObject, MeldProviderSession {
     private let orderId: String?
     private let handlers: MeldEventHandlers
     private let deadline: PresentationDeadline
+    private let theme: MeldResolvedTheme?
     private var selfReference: BanxaPrimerCardSession?
     private var finished = false
     private var presented = false
@@ -56,9 +60,11 @@ final class BanxaPrimerCardSession: NSObject, MeldProviderSession {
 
     /// The deadline covers Primer fetching its configuration and presenting the form, which is a
     /// network round-trip before anything appears; Apple Pay's sheet needs no such fetch.
-    init(orderId: String?, handlers: MeldEventHandlers, deadline: PresentationDeadline = PresentationDeadline(interval: 20)) {
+    init(orderId: String?, handlers: MeldEventHandlers, theme: MeldResolvedTheme? = nil,
+         deadline: PresentationDeadline = PresentationDeadline(interval: 20)) {
         self.orderId = orderId
         self.handlers = handlers
+        self.theme = theme
         self.deadline = deadline
         super.init()
     }
@@ -68,7 +74,7 @@ final class BanxaPrimerCardSession: NSObject, MeldProviderSession {
         // mount() hops to the main queue to get here, and the host can unmount in the gap.
         guard !finished else { return }
         selfReference = self
-        Primer.shared.configure(settings: Self.settings(), delegate: self)
+        Primer.shared.configure(settings: Self.settings(theme: theme), delegate: self)
         deadline.arm { [weak self] in self?.presentationExpired() }
         Primer.shared.showPaymentMethod("PAYMENT_CARD", intent: .checkout, clientToken: clientToken) { [weak self] error in
             DispatchQueue.main.async {
@@ -83,10 +89,16 @@ final class BanxaPrimerCardSession: NSObject, MeldProviderSession {
     /// Primer's own success and error screens are off: the integrator owns the outcome copy (from
     /// `PAYMENT_REJECTED` and `MeldErrorMessage`), and a second message from Primer would
     /// contradict or duplicate it. The loading screen stays, since the form needs a configuration fetch.
-    static func settings() -> PrimerSettings {
-        PrimerSettings(
+    ///
+    /// The integrator's theme, when there is one, becomes Primer's. Without one the argument is left
+    /// out altogether, so Primer builds its own default theme exactly as before theming existed.
+    static func settings(theme: MeldResolvedTheme? = nil) -> PrimerSettings {
+        let uiOptions = BanxaTheme.primerTheme(theme).map {
+            PrimerUIOptions(isSuccessScreenEnabled: false, isErrorScreenEnabled: false, theme: $0)
+        } ?? PrimerUIOptions(isSuccessScreenEnabled: false, isErrorScreenEnabled: false)
+        return PrimerSettings(
             paymentHandling: .auto,
-            uiOptions: PrimerUIOptions(isSuccessScreenEnabled: false, isErrorScreenEnabled: false),
+            uiOptions: uiOptions,
             debugOptions: debugOptions())
     }
 

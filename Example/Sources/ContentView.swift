@@ -343,8 +343,10 @@ struct ContentView: View {
 
             switch method {
             case .card:
-                guard caps.embeddable else {
-                    errorText = "Order is not embeddable by this SDK (renderMode != IFRAME)."
+                // Not gated on `embeddable`: Banxa's card form is Primer's native one, which presents
+                // itself over the screen below instead of mounting into its view.
+                guard caps.surface != "unsupported" else {
+                    errorText = "This SDK has no adapter for the order."
                     return
                 }
                 events.clear()

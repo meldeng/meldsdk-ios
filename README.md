@@ -80,6 +80,43 @@ let handle = try Meld.mount(order, into: containerView, handlers: MeldEventHandl
 handle.unmount()
 ```
 
+## Theming the payment form
+
+Pass a `theme` to match the card form to your app. It is the same object on every Meld SDK (web,
+Android, React Native), so one brand definition covers all of them.
+
+```swift
+let theme = MeldTheme(
+    colors: .init(
+        primary:    "#E11D48",  // pay button, focused field, loader
+        background: "#FFFFFF",  // the form and its fields
+        text:       "#111827",
+        border:     "#D1D5DB",  // field border at rest (web presenter only, see below)
+        error:      "#B91C1C"   // invalid-field border and message
+    ),
+    borderRadius: 12,           // the pay button, in points (0–64)
+    fontFamily: "Inter, sans-serif"
+)
+
+let handle = try Meld.mount(order, into: containerView, theme: theme, handlers: handlers)
+```
+
+- Every value is optional. Leave the theme out and the form looks exactly as it did before.
+- Colours are hex only (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `borderRadius` is a number from 0
+  to 64, and `fontFamily` takes letters, digits, spaces, commas, quotes, `-` and `_`. A value that
+  is not valid is skipped with a log line (subsystem `io.meld.sdk`, category `Theme`) and the provider's default is used for it; a bad theme
+  never throws and never stops the form from mounting.
+- The theme is read when the order mounts. Changing it afterwards does not restyle a form that is
+  already on screen.
+- It applies to the **Banxa card form**, which on iOS is Primer's native form. That form has no font
+  setting, so `fontFamily` has no effect there and the form keeps the system font. It underlines its fields in
+  the `primary` colour instead of drawing a border, so `border` is not visible and the corner radius
+  rounds the pay button only; the other colours apply. Once you set a colour, that colour is fixed: it no longer follows the
+  device's light or dark appearance, so set `background` and `text` together.
+- The Apple Pay sheet and other providers' forms are not yours or Meld's to style and ignore it.
+- `MeldTheme(json:)` builds the theme from the JSON object the web and React Native SDKs take, if
+  your theme comes from a shared config.
+
 ## Check presentation support before creating an order
 
 Decode the `headlessPresentation` served on the selected quote or payment method. No provider name,
@@ -660,8 +697,8 @@ the user's identity, and link Polygon's privacy policy from your app's privacy p
   `embeddable` tells you whether to supply a visible host view. Native sheets are not embeddable, and
   `native-applepay` means the SDK presents the payment UI itself. Any `surface` other than
   `unsupported` is informational.
-- `Meld.mount(order, into:, applePay:, handlers:)` → `MeldWidgetHandle` — mounts the order's
-  surface and relays its events. Pass `into:` a `UIView` for an embedded widget, or `applePay:` a
+- `Meld.mount(order, into:, applePay:, theme:, handlers:)` → `MeldWidgetHandle` — mounts the order's
+  surface and relays its events. `theme:` is an optional [`MeldTheme`](#theming-the-payment-form). Pass `into:` a `UIView` for an embedded widget, or `applePay:` a
   `MeldApplePayRequest` for a native wallet order (provider-hosted Apple Pay needs neither);
   `handle.unmount()` tears it down (removes the widget or dismisses the sheet). Hold the handle
   while the payment UI is in use; releasing it unmounts the session with no callback, so the result

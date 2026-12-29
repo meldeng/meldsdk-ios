@@ -55,7 +55,9 @@ final class ApplePayRunner: ObservableObject {
         }
 
         do {
-            handle = try Meld.mount(order, applePay: request, handlers: makeDemoHandlers(events: events, finish: finish))
+            // The theme is ignored by an Apple Pay sheet and applied by a card form that presents itself.
+            handle = try Meld.mount(order, applePay: request, theme: DemoTheme.current,
+                                    handlers: makeDemoHandlers(events: events, finish: finish))
         } catch {
             events.record("mount failed: \(error.localizedDescription)")
             finish("error")
